@@ -1,9 +1,24 @@
 param(
     [string]$ComposeEnvFile = ".env.demo",
+    [Parameter(Mandatory = $true)]
+    [string]$Recipient,
     [switch]$KeepRunning
 )
 
 $ErrorActionPreference = "Stop"
+try {
+    $parsedRecipient = [System.Net.Mail.MailAddress]::new($Recipient)
+}
+catch {
+    throw "Recipient must be a valid email address."
+}
+$recipientDomain = $parsedRecipient.Host.ToLowerInvariant()
+if (
+    $recipientDomain -in @("example.com", "example.org", "example.net", "localhost") -or
+    $recipientDomain -match "\.(example|invalid|test|localhost)$"
+) {
+    throw "Full-cycle smoke requires a real, non-reserved recipient domain."
+}
 $composeArgs = @(
     "compose", "--env-file", $ComposeEnvFile,
     "-f", "compose.yaml", "-f", "compose.demo.yaml"
@@ -14,10 +29,10 @@ try {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     $payload = @{
-        name = "Анна Иванова"
+        name = "Anna Ivanova"
         phone = "+79991234567"
-        email = "anna@example.com"
-        comment = "Нужна демонстрационная оценка разработки API."
+        email = $parsedRecipient.Address
+        comment = "Please verify the full contact delivery cycle."
     } | ConvertTo-Json -Compress
 
     $response = $null
@@ -33,10 +48,10 @@ try {
     }
 
     if ($response.data.ai.status -ne "completed") {
-        throw "AI-анализ не завершён: $($response.data.ai.status)"
+        throw "AI analysis did not complete: $($response.data.ai.status)"
     }
     if ($response.data.delivery.status -ne "sent") {
-        throw "Два письма не подтверждены провайдером: $($response.data.delivery.status)"
+        throw "The provider did not confirm both emails: $($response.data.delivery.status)"
     }
 
     [pscustomobject]@{
