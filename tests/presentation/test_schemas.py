@@ -44,6 +44,18 @@ def test_contact_request_rejects_invalid_fields(field: str, value: str, code: st
     assert caught.value.errors()[0]["type"] == code
 
 
+def test_invalid_phone_error_explains_expected_input() -> None:
+    payload = valid_payload()
+    payload["phone"] = "8999"
+
+    with pytest.raises(ValidationError) as caught:
+        ContactRequest.model_validate(payload)
+
+    message = caught.value.errors()[0]["msg"]
+    assert "E.164" not in message
+    assert "+7 999 123-45-67" in message
+
+
 def test_contact_request_rejects_extra_fields() -> None:
     payload = valid_payload()
     payload["unexpected"] = True

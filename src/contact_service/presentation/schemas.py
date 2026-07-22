@@ -60,10 +60,14 @@ class ContactRequest(BaseModel):
             parsed = phonenumbers.parse(candidate, None)
         except phonenumbers.NumberParseException as exc:
             raise PydanticCustomError(
-                "invalid_phone", "Телефон должен быть указан в формате E.164"
+                "invalid_phone",
+                "Введите номер с кодом страны, например +7 999 123-45-67",
             ) from exc
         if not phonenumbers.is_valid_number(parsed):
-            raise PydanticCustomError("invalid_phone", "Некорректный номер телефона")
+            raise PydanticCustomError(
+                "invalid_phone",
+                "Проверьте номер телефона, например +7 999 123-45-67",
+            )
         return phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.E164)
 
     @field_validator("email", mode="before")
