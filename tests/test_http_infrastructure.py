@@ -114,6 +114,40 @@ async def test_oversized_body_is_rejected_before_parsing() -> None:
 
 
 @pytest.mark.asyncio
+async def test_cors_wraps_early_and_error_responses() -> None:
+    app = build_test_app(max_body_bytes=1024)
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    origin = "https://allowed.example"
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        oversized = await client.post(
+            "/test/echo",
+            content=b"x" * 1025,
+            headers={"Content-Type": "application/json", "Origin": origin},
+        )
+        invalid = await client.post(
+            "/test/echo",
+            json={},
+            headers={"Origin": origin},
+        )
+        unsupported = await client.post(
+            "/api/contact",
+            content=(
+                '{"name":"Анна Иванова","phone":"+79991234567",'
+                '"email":"anna@example.com","comment":"Нужна оценка API."}'
+            ),
+            headers={"Content-Type": "text/plain", "Origin": origin},
+        )
+        failed = await client.get("/test/failure", headers={"Origin": origin})
+
+    assert oversized.status_code == 413
+    assert invalid.status_code == 422
+    assert unsupported.status_code == 415
+    assert failed.status_code == 500
+    for response in (oversized, invalid, unsupported, failed):
+        assert response.headers["access-control-allow-origin"] == origin
+
+
+@pytest.mark.asyncio
 async def test_unexpected_exception_does_not_leak_details() -> None:
     app = build_test_app()
     transport = ASGITransport(app=app, raise_app_exceptions=False)

@@ -1,8 +1,9 @@
 from copy import deepcopy
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from contact_service.application.process_deliveries import ProcessDeliveryJobs
 from contact_service.application.submit_contact import SubmitContact, SubmitContactCommand
 from contact_service.domain.models import (
     AIAnalysis,
@@ -11,11 +12,13 @@ from contact_service.domain.models import (
     Contact,
     ContactCategory,
     ContactStatus,
+    DeliveryJob,
     DeliveryReceipt,
     DeliveryStatus,
     EmailDeliveryError,
     EmailKind,
     IdempotencyConflict,
+    OutboxStatus,
     PersistenceUnavailable,
     Sentiment,
     Urgency,
@@ -28,6 +31,11 @@ class FakeRepository:
         self.by_key: dict[str, str] = {}
         self.saved_statuses: list[ContactStatus] = []
         self.fail_create = False
+        self.jobs: dict[str, DeliveryJob] = {}
+
+    async def find_by_id(self, contact_id: str) -> Contact | None:
+        value = self.contacts.get(contact_id)
+        return deepcopy(value) if value else None
 
     async def find_by_idempotency(self, key_hash: str) -> Contact | None:
         contact_id = self.by_key.get(key_hash)
@@ -41,6 +49,51 @@ class FakeRepository:
             self.by_key[key_hash] = contact.id
 
     async def save(self, contact: Contact) -> None:
+        self.contacts[contact.id] = deepcopy(contact)
+        self.saved_statuses.append(contact.status)
+
+    async def schedule_deliveries(
+        self, contact: Contact, kinds: tuple[EmailKind, ...], now: datetime
+    ) -> None:
+        self.contacts[contact.id] = deepcopy(contact)
+        self.saved_statuses.append(contact.status)
+        for kind in kinds:
+            job_id = f"{contact.id}:{kind.value}"
+            self.jobs.setdefault(
+                job_id,
+                DeliveryJob(
+                    id=job_id,
+                    contact_id=contact.id,
+                    kind=kind,
+                    status=OutboxStatus.PENDING,
+                    attempts=0,
+                    next_attempt_at=now,
+                ),
+            )
+
+    async def claim_due(
+        self,
+        now: datetime,
+        *,
+        limit: int,
+        lease_seconds: int,
+        contact_id: str | None = None,
+    ) -> list[DeliveryJob]:
+        due = [
+            job
+            for job in self.jobs.values()
+            if job.status in {OutboxStatus.PENDING, OutboxStatus.RETRY_SCHEDULED}
+            and job.next_attempt_at <= now
+            and (contact_id is None or job.contact_id == contact_id)
+        ][:limit]
+        for job in due:
+            job.status = OutboxStatus.PROCESSING
+            job.attempts += 1
+            job.locked_until = now + timedelta(seconds=lease_seconds)
+        return deepcopy(due)
+
+    async def save_result(self, job: DeliveryJob, contact: Contact) -> None:
+        self.jobs[job.id] = deepcopy(job)
         self.contacts[contact.id] = deepcopy(contact)
         self.saved_statuses.append(contact.status)
 
@@ -94,6 +147,11 @@ class FixedIdGenerator:
         return "contact-1"
 
 
+class UnavailableDeliveryProcessor:
+    async def process_due(self, *, limit: int, contact_id: str | None = None) -> int:
+        raise PersistenceUnavailable
+
+
 def command(*, fingerprint: str = "fingerprint") -> SubmitContactCommand:
     return SubmitContactCommand(
         name="Test User",
@@ -110,11 +168,23 @@ def build_use_case(
     analyzer: FakeAnalyzer | None = None,
     email: FakeEmailGateway | None = None,
 ) -> SubmitContact:
+    clock = FixedClock()
+    gateway = email or FakeEmailGateway()
+    processor = ProcessDeliveryJobs(
+        repository,
+        repository,
+        gateway,
+        clock,
+        max_attempts=3,
+        base_backoff_seconds=5,
+        max_backoff_seconds=30,
+        lease_seconds=30,
+    )
     return SubmitContact(
         repository,
         analyzer or FakeAnalyzer(),
-        email or FakeEmailGateway(),
-        FixedClock(),
+        processor,
+        clock,
         FixedIdGenerator(),
     )
 
@@ -184,6 +254,24 @@ async def test_persistence_failure_stops_before_external_calls() -> None:
 
 
 @pytest.mark.asyncio
+async def test_outbox_processing_failure_does_not_reject_durable_contact() -> None:
+    repository = FakeRepository()
+    use_case = SubmitContact(
+        repository,
+        FakeAnalyzer(),
+        UnavailableDeliveryProcessor(),
+        FixedClock(),
+        FixedIdGenerator(),
+    )
+
+    result = await use_case.execute(command())
+
+    assert result.status is ContactStatus.PROCESSING
+    assert result.owner_delivery_status is None
+    assert set(repository.jobs) == {"contact-1:owner", "contact-1:user"}
+
+
+@pytest.mark.asyncio
 async def test_idempotent_repeat_returns_existing_without_side_effects() -> None:
     repository = FakeRepository()
     email = FakeEmailGateway()
@@ -195,6 +283,75 @@ async def test_idempotent_repeat_returns_existing_without_side_effects() -> None
     assert second.contact_id == first.contact_id
     assert second.duplicate is True
     assert email.calls == [EmailKind.OWNER, EmailKind.USER]
+
+
+@pytest.mark.asyncio
+async def test_idempotent_repeat_resumes_due_delivery() -> None:
+    repository = FakeRepository()
+    email = FakeEmailGateway(owner_error=EmailDeliveryError("timeout", retryable=True))
+    use_case = build_use_case(repository, email=email)
+    first = await use_case.execute(command())
+    owner_job = repository.jobs["contact-1:owner"]
+    owner_job.next_attempt_at = FixedClock().now()
+    email.owner_error = None
+
+    second = await use_case.execute(command())
+
+    assert first.owner_delivery_status is DeliveryStatus.RETRY_REQUIRED
+    assert second.status is ContactStatus.ACCEPTED
+    assert second.duplicate is True
+    assert email.calls == [EmailKind.OWNER, EmailKind.USER, EmailKind.OWNER]
+
+
+@pytest.mark.asyncio
+async def test_idempotent_repeat_resumes_pipeline_before_outbox_creation() -> None:
+    repository = FakeRepository()
+    interrupted = Contact(
+        id="contact-interrupted",
+        name="Test User",
+        phone="+79991234567",
+        email="user@example.com",
+        comment="A sufficiently long project request.",
+        created_at=FixedClock().now(),
+        request_fingerprint="fingerprint",
+        status=ContactStatus.PROCESSING,
+    )
+    repository.contacts[interrupted.id] = interrupted
+    repository.by_key["key-hash"] = interrupted.id
+    email = FakeEmailGateway()
+
+    result = await build_use_case(repository, email=email).execute(command())
+
+    assert result.status is ContactStatus.ACCEPTED
+    assert result.duplicate is True
+    assert email.calls == [EmailKind.OWNER, EmailKind.USER]
+
+
+@pytest.mark.asyncio
+async def test_permanent_delivery_failure_is_terminal() -> None:
+    repository = FakeRepository()
+    email = FakeEmailGateway(owner_error=EmailDeliveryError("recipient_rejected", retryable=False))
+
+    result = await build_use_case(repository, email=email).execute(command())
+
+    assert result.owner_delivery_status is DeliveryStatus.FAILED
+    assert repository.jobs["contact-1:owner"].status is OutboxStatus.FAILED
+
+
+@pytest.mark.asyncio
+async def test_retryable_delivery_stops_after_bounded_attempts() -> None:
+    repository = FakeRepository()
+    email = FakeEmailGateway(owner_error=EmailDeliveryError("timeout", retryable=True))
+    use_case = build_use_case(repository, email=email)
+    result = await use_case.execute(command())
+
+    for _ in range(2):
+        repository.jobs["contact-1:owner"].next_attempt_at = FixedClock().now()
+        result = await use_case.execute(command())
+
+    assert result.owner_delivery_status is DeliveryStatus.FAILED
+    assert repository.jobs["contact-1:owner"].attempts == 3
+    assert repository.jobs["contact-1:owner"].status is OutboxStatus.FAILED
 
 
 @pytest.mark.asyncio

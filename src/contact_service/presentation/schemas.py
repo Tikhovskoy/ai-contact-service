@@ -90,6 +90,7 @@ class ContactRequest(BaseModel):
 class PublicProcessingStatus(StrEnum):
     ACCEPTED = "accepted"
     PROCESSING = "processing"
+    PARTIAL = "partial"
 
 
 class PublicDependencyStatus(BaseModel):

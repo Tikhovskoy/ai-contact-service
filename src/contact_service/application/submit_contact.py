@@ -1,5 +1,6 @@
 """Политика приложения для приёма и обработки одного обращения."""
 
+import logging
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -9,20 +10,21 @@ from contact_service.domain.models import (
     AnalysisUnavailable,
     Contact,
     ContactStatus,
-    DeliveryReceipt,
     DeliveryStatus,
-    EmailDeliveryError,
     EmailKind,
     IdempotencyConflict,
     IdempotencyKeyAlreadyExists,
+    PersistenceUnavailable,
 )
 from contact_service.domain.ports import (
     Clock,
     ContactAnalyzer,
     ContactRepository,
-    EmailGateway,
+    DeliveryProcessor,
     IdGenerator,
 )
+
+LOGGER = logging.getLogger("contact_service.events")
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,20 +55,20 @@ class SubmitContact:
         self,
         repository: ContactRepository,
         analyzer: ContactAnalyzer,
-        email_gateway: EmailGateway,
+        delivery_processor: DeliveryProcessor,
         clock: Clock,
         id_generator: IdGenerator,
     ) -> None:
         self._repository = repository
         self._analyzer = analyzer
-        self._email_gateway = email_gateway
+        self._delivery_processor = delivery_processor
         self._clock = clock
         self._id_generator = id_generator
 
     async def execute(self, command: SubmitContactCommand) -> SubmitContactResult:
         duplicate = await self._find_duplicate(command)
         if duplicate is not None:
-            return self._to_result(duplicate, duplicate=True)
+            return await self._resume_duplicate(command, duplicate)
 
         contact = Contact(
             id=self._id_generator.new(),
@@ -83,24 +85,52 @@ class SubmitContact:
             duplicate = await self._find_duplicate(command)
             if duplicate is None:
                 raise
-            return self._to_result(duplicate, duplicate=True)
+            return await self._resume_duplicate(command, duplicate)
 
         contact.start_processing()
         await self._repository.save(contact)
 
         analysis = await self._analyze_with_fallback(contact.comment)
         contact.attach_analysis(analysis)
-        await self._repository.save(contact)
+        await self._repository.schedule_deliveries(
+            contact,
+            (EmailKind.OWNER, EmailKind.USER),
+            self._clock.now(),
+        )
+        updated = await self._attempt_delivery(contact)
+        return self._to_result(updated)
 
-        owner_receipt = await self._send_owner(contact, analysis)
-        contact.record_delivery(owner_receipt)
-        await self._repository.save(contact)
+    async def _resume_duplicate(
+        self, command: SubmitContactCommand, duplicate: Contact
+    ) -> SubmitContactResult:
+        if duplicate.status is not ContactStatus.ACCEPTED:
+            if duplicate.status is ContactStatus.RECEIVED:
+                duplicate.start_processing()
+                await self._repository.save(duplicate)
+            if duplicate.analysis is None:
+                duplicate.attach_analysis(await self._analyze_with_fallback(duplicate.comment))
+            await self._repository.schedule_deliveries(
+                duplicate,
+                (EmailKind.OWNER, EmailKind.USER),
+                self._clock.now(),
+            )
+            duplicate = await self._attempt_delivery(duplicate)
+        return self._to_result(duplicate, duplicate=True)
 
-        user_receipt = await self._send_user(contact)
-        contact.record_delivery(user_receipt)
-        contact.accept_if_delivered()
-        await self._repository.save(contact)
-        return self._to_result(contact)
+    async def _attempt_delivery(self, contact: Contact) -> Contact:
+        try:
+            await self._delivery_processor.process_due(limit=2, contact_id=contact.id)
+            return await self._repository.find_by_id(contact.id) or contact
+        except PersistenceUnavailable:
+            LOGGER.exception(
+                "delivery_processing_deferred",
+                extra={
+                    "contact_id": contact.id,
+                    "dependency": "database",
+                    "error_code": "persistence_unavailable",
+                },
+            )
+            return contact
 
     async def _find_duplicate(self, command: SubmitContactCommand) -> Contact | None:
         if command.idempotency_key_hash is None:
@@ -115,38 +145,17 @@ class SubmitContact:
             return await self._analyzer.analyze(comment)
         except AnalysisUnavailable as exc:
             reason_code = exc.reason_code
+            LOGGER.warning(
+                "ai_analysis_unavailable",
+                extra={"dependency": "ai", "error_code": reason_code},
+            )
         except Exception:
             reason_code = "provider_error"
+            LOGGER.exception(
+                "unexpected_ai_error",
+                extra={"dependency": "ai", "error_code": reason_code},
+            )
         return AIAnalysis(status=AnalysisStatus.UNAVAILABLE, reason_code=reason_code)
-
-    async def _send_owner(self, contact: Contact, analysis: AIAnalysis) -> DeliveryReceipt:
-        try:
-            return await self._email_gateway.send_owner(contact, analysis)
-        except EmailDeliveryError as exc:
-            return self._failed_receipt(EmailKind.OWNER, exc)
-        except Exception:
-            return DeliveryReceipt(
-                EmailKind.OWNER,
-                DeliveryStatus.RETRY_REQUIRED,
-                error_code="provider_error",
-            )
-
-    async def _send_user(self, contact: Contact) -> DeliveryReceipt:
-        try:
-            return await self._email_gateway.send_user(contact)
-        except EmailDeliveryError as exc:
-            return self._failed_receipt(EmailKind.USER, exc)
-        except Exception:
-            return DeliveryReceipt(
-                EmailKind.USER,
-                DeliveryStatus.RETRY_REQUIRED,
-                error_code="provider_error",
-            )
-
-    @staticmethod
-    def _failed_receipt(kind: EmailKind, exc: EmailDeliveryError) -> DeliveryReceipt:
-        status = DeliveryStatus.RETRY_REQUIRED if exc.retryable else DeliveryStatus.FAILED
-        return DeliveryReceipt(kind, status, error_code=exc.error_code)
 
     @staticmethod
     def _to_result(contact: Contact, *, duplicate: bool = False) -> SubmitContactResult:

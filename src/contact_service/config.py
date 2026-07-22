@@ -59,6 +59,12 @@ class Settings(BaseSettings):
     email_from: str = "Сервис обратной связи <onboarding@resend.dev>"
     owner_email: str = "owner@example.com"
     email_timeout_seconds: float = 5.0
+    email_max_attempts: int = 5
+    email_retry_base_seconds: int = 5
+    email_retry_max_seconds: int = 300
+    email_delivery_lease_seconds: int = 30
+    worker_poll_seconds: float = 1.0
+    worker_batch_size: int = 20
     hmac_secret: SecretStr | None = None
 
     @model_validator(mode="after")
@@ -85,6 +91,18 @@ class Settings(BaseSettings):
             raise ValueError("ai_timeout_seconds должен быть от 0.1 до 10")
         if not 0.1 <= self.email_timeout_seconds <= 10:
             raise ValueError("email_timeout_seconds должен быть от 0.1 до 10")
+        if not 1 <= self.email_max_attempts <= 20:
+            raise ValueError("email_max_attempts должен быть от 1 до 20")
+        if self.email_retry_base_seconds < 1:
+            raise ValueError("email_retry_base_seconds должен быть положительным")
+        if self.email_retry_max_seconds < self.email_retry_base_seconds:
+            raise ValueError("email_retry_max_seconds не может быть меньше базовой задержки")
+        if self.email_delivery_lease_seconds < 5:
+            raise ValueError("email_delivery_lease_seconds должен быть не меньше 5")
+        if not 0.1 <= self.worker_poll_seconds <= 60:
+            raise ValueError("worker_poll_seconds должен быть от 0.1 до 60")
+        if not 1 <= self.worker_batch_size <= 100:
+            raise ValueError("worker_batch_size должен быть от 1 до 100")
         if any(character in self.email_from + self.owner_email for character in ("\r", "\n")):
             raise ValueError("email-конфигурация содержит управляющие символы")
         try:
@@ -95,4 +113,8 @@ class Settings(BaseSettings):
             raise ValueError("email-конфигурация содержит некорректный адрес") from exc
         if self.rate_limit_requests < 1 or self.rate_limit_window_seconds < 1:
             raise ValueError("параметры rate limit должны быть положительными")
+        if self.ai_enabled and self.ai_api_key is None:
+            raise ValueError("ai_api_key обязателен при включённом AI")
+        if self.email_enabled and self.email_api_key is None:
+            raise ValueError("email_api_key обязателен при включённой email-доставке")
         return self

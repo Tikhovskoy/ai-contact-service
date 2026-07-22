@@ -180,7 +180,8 @@
       "PublicProcessingStatus": {
         "enum": [
           "accepted",
-          "processing"
+          "processing",
+          "partial"
         ],
         "title": "PublicProcessingStatus",
         "type": "string"
@@ -285,7 +286,7 @@
                 }
               }
             },
-            "description": "Принято с повторной доставкой"
+            "description": "Принято с запланированной доставкой"
           },
           "400": {
             "content": {

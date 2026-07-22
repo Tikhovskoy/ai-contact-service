@@ -105,7 +105,7 @@ class ResendEmailGateway:
         reply_to: str | None = None,
     ) -> DeliveryReceipt:
         if not self._enabled or not self._api_key:
-            raise EmailDeliveryError("disabled", retryable=True)
+            raise EmailDeliveryError("disabled", retryable=False)
         payload: dict[str, Any] = {
             "from": self._from_address,
             "to": [recipient],

@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 
 from contact_service.application.submit_contact import SubmitContact, SubmitContactCommand
 from contact_service.config import Settings
-from contact_service.domain.models import ContactStatus
+from contact_service.domain.models import ContactStatus, DeliveryStatus
 from contact_service.domain.ports import RateLimiter
 from contact_service.infrastructure.metrics import Metrics
 from contact_service.presentation.problems import problem_response
@@ -69,7 +69,7 @@ async def get_metrics(
     status_code=201,
     response_model=ContactResponse,
     responses={
-        202: {"model": ContactResponse, "description": "Принято с повторной доставкой"},
+        202: {"model": ContactResponse, "description": "Принято с запланированной доставкой"},
         400: {"model": Problem, "description": "Некорректный JSON"},
         409: {"model": Problem, "description": "Конфликт идемпотентности"},
         413: {"model": Problem, "description": "Слишком большое тело запроса"},
@@ -146,31 +146,45 @@ async def submit_contact(
     await metrics.increment("contacts_total")
     if result.analysis_status and result.analysis_status.value == "unavailable":
         await metrics.increment("ai_fallback_total")
+    delivery_statuses = (result.owner_delivery_status, result.user_delivery_status)
     fully_processed = result.status is ContactStatus.ACCEPTED
-    if not fully_processed:
+    retry_scheduled = (
+        DeliveryStatus.RETRY_REQUIRED in delivery_statuses or None in delivery_statuses
+    )
+    permanently_failed = DeliveryStatus.FAILED in delivery_statuses and not retry_scheduled
+    if retry_scheduled:
         await metrics.increment("delivery_retry_total")
+    if permanently_failed:
+        await metrics.increment("delivery_failed_total")
+    if fully_processed:
+        public_status = PublicProcessingStatus.ACCEPTED
+        public_delivery = "sent"
+        message = "Обращение принято. Подтверждение отправлено на email."
+        response_status = 201
+    elif retry_scheduled:
+        public_status = PublicProcessingStatus.PROCESSING
+        public_delivery = "retry_scheduled"
+        message = "Обращение принято. Повторная доставка запланирована."
+        response_status = 202
+    else:
+        public_status = PublicProcessingStatus.PARTIAL
+        public_delivery = "failed"
+        message = "Обращение сохранено, но отправить подтверждение не удалось."
+        response_status = 201
     response = ContactResponse(
         data=ContactResponseData(
             id=result.contact_id,
-            status=(
-                PublicProcessingStatus.ACCEPTED
-                if fully_processed
-                else PublicProcessingStatus.PROCESSING
-            ),
-            message=(
-                "Обращение принято. Подтверждение отправлено на email."
-                if fully_processed
-                else "Обращение принято. Доставка будет повторена."
-            ),
+            status=public_status,
+            message=message,
             ai=PublicDependencyStatus(
                 status=result.analysis_status.value if result.analysis_status else "pending"
             ),
-            delivery=PublicDependencyStatus(status="sent" if fully_processed else "queued"),
+            delivery=PublicDependencyStatus(status=public_delivery),
             created_at=result.created_at,
         ),
         request_id=request.state.request_id,
     )
     return JSONResponse(
         response.model_dump(mode="json"),
-        status_code=201 if fully_processed else 202,
+        status_code=response_status,
     )

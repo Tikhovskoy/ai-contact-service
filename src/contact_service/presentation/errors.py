@@ -24,6 +24,21 @@ def _request_id(request: Request) -> str:
     return value if isinstance(value, str) else "unavailable"
 
 
+def unexpected_problem(request_id: str) -> Response:
+    """Залогировать безопасную диагностику и построить единый ответ 500."""
+    LOGGER.exception(
+        "unexpected_request_error",
+        extra={"request_id": request_id, "error_code": "internal_error"},
+    )
+    return problem_response(
+        status=500,
+        code="internal_error",
+        title="Внутренняя ошибка сервера",
+        detail="Произошла непредвиденная ошибка.",
+        request_id=request_id,
+    )
+
+
 def install_exception_handlers(app: FastAPI) -> None:
     """Установить единую публичную границу преобразования исключений."""
 
@@ -71,17 +86,7 @@ def install_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(Exception)
     async def handle_unexpected(request: Request, exc: Exception) -> Response:
-        LOGGER.error(
-            "unexpected_request_error",
-            extra={"request_id": _request_id(request), "error_code": "internal_error"},
-        )
-        return problem_response(
-            status=500,
-            code="internal_error",
-            title="Внутренняя ошибка сервера",
-            detail="Произошла непредвиденная ошибка.",
-            request_id=_request_id(request),
-        )
+        return unexpected_problem(_request_id(request))
 
     @app.exception_handler(IdempotencyConflict)
     async def handle_idempotency_conflict(request: Request, exc: IdempotencyConflict) -> Response:

@@ -8,8 +8,9 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 
+from contact_service.application.process_deliveries import ProcessDeliveryJobs
 from contact_service.application.submit_contact import SubmitContact
-from contact_service.config import Settings
+from contact_service.config import AppEnvironment, Settings
 from contact_service.infrastructure.ai import OpenAICompatibleAnalyzer
 from contact_service.infrastructure.database import create_engine, create_session_factory
 from contact_service.infrastructure.email import EmailRenderer, ResendEmailGateway
@@ -17,10 +18,17 @@ from contact_service.infrastructure.health import HealthChecker
 from contact_service.infrastructure.logging import configure_logging
 from contact_service.infrastructure.metrics import Metrics
 from contact_service.infrastructure.rate_limit import MemoryRateLimiter, RedisRateLimiter
-from contact_service.infrastructure.repositories import SQLAlchemyContactRepository
+from contact_service.infrastructure.repositories import (
+    SQLAlchemyContactRepository,
+    SQLAlchemyDeliveryOutbox,
+)
 from contact_service.infrastructure.system import SystemClock, UUIDGenerator
 from contact_service.presentation.errors import install_exception_handlers
-from contact_service.presentation.middleware import BodyLimitMiddleware, RequestContextMiddleware
+from contact_service.presentation.middleware import (
+    BodyLimitMiddleware,
+    RequestContextMiddleware,
+    UnexpectedErrorMiddleware,
+)
 from contact_service.presentation.routes import router
 
 
@@ -66,8 +74,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.settings = resolved_settings
+    contact_repository = SQLAlchemyContactRepository(session_factory)
+    email_gateway = ResendEmailGateway(
+        email_client,
+        EmailRenderer(),
+        api_key=(
+            resolved_settings.email_api_key.get_secret_value()
+            if resolved_settings.email_api_key
+            else None
+        ),
+        enabled=resolved_settings.email_enabled,
+        from_address=resolved_settings.email_from,
+        owner_email=resolved_settings.owner_email,
+    )
+    delivery_processor = ProcessDeliveryJobs(
+        contact_repository,
+        SQLAlchemyDeliveryOutbox(session_factory),
+        email_gateway,
+        SystemClock(),
+        max_attempts=resolved_settings.email_max_attempts,
+        base_backoff_seconds=resolved_settings.email_retry_base_seconds,
+        max_backoff_seconds=resolved_settings.email_retry_max_seconds,
+        lease_seconds=resolved_settings.email_delivery_lease_seconds,
+    )
+    app.state.delivery_processor = delivery_processor
     app.state.submit_contact = SubmitContact(
-        SQLAlchemyContactRepository(session_factory),
+        contact_repository,
         OpenAICompatibleAnalyzer(
             ai_client,
             api_key=(
@@ -79,18 +111,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             enabled=resolved_settings.ai_enabled,
             max_attempts=resolved_settings.ai_max_attempts,
         ),
-        ResendEmailGateway(
-            email_client,
-            EmailRenderer(),
-            api_key=(
-                resolved_settings.email_api_key.get_secret_value()
-                if resolved_settings.email_api_key
-                else None
-            ),
-            enabled=resolved_settings.email_enabled,
-            from_address=resolved_settings.email_from,
-            owner_email=resolved_settings.owner_email,
-        ),
+        delivery_processor,
         SystemClock(),
         UUIDGenerator(),
     )
@@ -106,18 +127,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             resolved_settings.rate_limit_window_seconds,
         )
     )
-    app.state.health_checker = HealthChecker(engine, redis_client)
+    app.state.health_checker = HealthChecker(
+        engine,
+        redis_client,
+        redis_required=resolved_settings.app_environment is AppEnvironment.PRODUCTION,
+    )
     app.state.metrics = Metrics()
     install_exception_handlers(app)
     app.include_router(router)
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=list(resolved_settings.cors_origins),
-        allow_credentials=False,
-        allow_methods=["GET", "POST", "OPTIONS"],
-        allow_headers=["Content-Type", "Idempotency-Key", "X-Request-ID"],
-        expose_headers=["X-Request-ID", "Retry-After"],
-    )
     app.add_middleware(
         TrustedHostMiddleware,
         allowed_hosts=list(resolved_settings.trusted_hosts),
@@ -126,5 +143,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         BodyLimitMiddleware,
         max_body_bytes=resolved_settings.max_request_body_bytes,
     )
+    app.add_middleware(UnexpectedErrorMiddleware)
     app.add_middleware(RequestContextMiddleware)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(resolved_settings.cors_origins),
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Content-Type", "Idempotency-Key", "X-Request-ID"],
+        expose_headers=["X-Request-ID", "Retry-After"],
+    )
     return app

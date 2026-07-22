@@ -3,15 +3,44 @@
 from datetime import datetime
 from typing import Protocol
 
-from contact_service.domain.models import AIAnalysis, Contact, DeliveryReceipt
+from contact_service.domain.models import (
+    AIAnalysis,
+    Contact,
+    DeliveryJob,
+    DeliveryReceipt,
+    EmailKind,
+)
 
 
 class ContactRepository(Protocol):
+    async def find_by_id(self, contact_id: str) -> Contact | None: ...
+
     async def find_by_idempotency(self, key_hash: str) -> Contact | None: ...
 
     async def create(self, contact: Contact, key_hash: str | None) -> None: ...
 
     async def save(self, contact: Contact) -> None: ...
+
+    async def schedule_deliveries(
+        self, contact: Contact, kinds: tuple[EmailKind, ...], now: datetime
+    ) -> None: ...
+
+
+class DeliveryOutbox(Protocol):
+    async def claim_due(
+        self,
+        now: datetime,
+        *,
+        limit: int,
+        lease_seconds: int,
+        contact_id: str | None = None,
+    ) -> list[DeliveryJob]: ...
+
+    async def save_result(self, job: DeliveryJob, contact: Contact) -> None: ...
+
+
+class DeliveryProcessor(Protocol):
+    async def process_due(self, *, limit: int, contact_id: str | None = None) -> int: ...
 
 
 class ContactAnalyzer(Protocol):

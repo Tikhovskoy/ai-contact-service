@@ -28,6 +28,14 @@ class DeliveryStatus(StrEnum):
     FAILED = "failed"
 
 
+class OutboxStatus(StrEnum):
+    PENDING = "pending"
+    PROCESSING = "processing"
+    RETRY_SCHEDULED = "retry_scheduled"
+    SENT = "sent"
+    FAILED = "failed"
+
+
 class ContactCategory(StrEnum):
     PROJECT = "project"
     JOB = "job"
@@ -76,6 +84,34 @@ class DeliveryReceipt:
     status: DeliveryStatus
     provider_message_id: str | None = None
     error_code: str | None = None
+
+
+@dataclass(slots=True)
+class DeliveryJob:
+    id: str
+    contact_id: str
+    kind: EmailKind
+    status: OutboxStatus
+    attempts: int
+    next_attempt_at: datetime
+    locked_until: datetime | None = None
+    error_code: str | None = None
+
+    def mark_sent(self) -> None:
+        self.status = OutboxStatus.SENT
+        self.locked_until = None
+        self.error_code = None
+
+    def schedule_retry(self, next_attempt_at: datetime, error_code: str) -> None:
+        self.status = OutboxStatus.RETRY_SCHEDULED
+        self.next_attempt_at = next_attempt_at
+        self.locked_until = None
+        self.error_code = error_code
+
+    def mark_failed(self, error_code: str) -> None:
+        self.status = OutboxStatus.FAILED
+        self.locked_until = None
+        self.error_code = error_code
 
 
 @dataclass(slots=True)

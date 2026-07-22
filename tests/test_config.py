@@ -1,3 +1,5 @@
+from typing import Any
+
 import pytest
 from pydantic import SecretStr, ValidationError
 
@@ -67,3 +69,40 @@ def test_production_trusted_proxy_mode_requires_explicit_proxy_ips() -> None:
             trust_proxy_headers=True,
             _env_file=None,
         )
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("email_max_attempts", 0, "email_max_attempts"),
+        ("email_retry_base_seconds", 0, "email_retry_base_seconds"),
+        ("email_delivery_lease_seconds", 1, "email_delivery_lease_seconds"),
+        ("worker_poll_seconds", 0, "worker_poll_seconds"),
+        ("worker_batch_size", 101, "worker_batch_size"),
+    ],
+)
+def test_settings_validate_worker_bounds(field: str, value: object, message: str) -> None:
+    overrides: dict[str, Any] = {field: value}
+    with pytest.raises(ValidationError, match=message):
+        Settings(**overrides, _env_file=None)
+
+
+def test_settings_reject_retry_max_below_base() -> None:
+    with pytest.raises(ValidationError, match="email_retry_max_seconds"):
+        Settings(
+            email_retry_base_seconds=10,
+            email_retry_max_seconds=5,
+            _env_file=None,
+        )
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"ai_enabled": True}, "ai_api_key"),
+        ({"email_enabled": True}, "email_api_key"),
+    ],
+)
+def test_enabled_provider_requires_api_key(overrides: dict[str, Any], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        Settings(**overrides, _env_file=None)

@@ -1,9 +1,13 @@
 """SQLAlchemy-реализация порта репозитория обращений."""
 
-from sqlalchemy import select
+from datetime import datetime, timedelta
+
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
+from sqlalchemy.sql.base import ExecutableOption
+from sqlalchemy.sql.elements import ColumnElement
 
 from contact_service.domain.models import (
     AIAnalysis,
@@ -11,27 +15,36 @@ from contact_service.domain.models import (
     Contact,
     ContactCategory,
     ContactStatus,
+    DeliveryJob,
     DeliveryReceipt,
     DeliveryStatus,
     EmailKind,
     IdempotencyKeyAlreadyExists,
+    OutboxStatus,
     PersistenceUnavailable,
     Sentiment,
     Urgency,
 )
-from contact_service.infrastructure.orm import AnalysisRecord, ContactRecord, DeliveryRecord
+from contact_service.infrastructure.orm import (
+    AnalysisRecord,
+    ContactRecord,
+    DeliveryOutboxRecord,
+    DeliveryRecord,
+)
 
 
 class SQLAlchemyContactRepository:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._session_factory = session_factory
 
+    async def find_by_id(self, contact_id: str) -> Contact | None:
+        return await self._find(ContactRecord.id == contact_id)
+
     async def find_by_idempotency(self, key_hash: str) -> Contact | None:
-        statement = (
-            select(ContactRecord)
-            .where(ContactRecord.idempotency_key_hash == key_hash)
-            .options(selectinload(ContactRecord.analysis), selectinload(ContactRecord.deliveries))
-        )
+        return await self._find(ContactRecord.idempotency_key_hash == key_hash)
+
+    async def _find(self, condition: ColumnElement[bool]) -> Contact | None:
+        statement = select(ContactRecord).where(condition).options(*self._aggregate_options())
         try:
             async with self._session_factory() as session:
                 record = await session.scalar(statement)
@@ -65,7 +78,7 @@ class SQLAlchemyContactRepository:
         statement = (
             select(ContactRecord)
             .where(ContactRecord.id == contact.id)
-            .options(selectinload(ContactRecord.analysis), selectinload(ContactRecord.deliveries))
+            .options(*self._aggregate_options())
         )
         try:
             async with self._session_factory() as session, session.begin():
@@ -79,6 +92,50 @@ class SQLAlchemyContactRepository:
             raise
         except SQLAlchemyError as exc:
             raise PersistenceUnavailable from exc
+
+    async def schedule_deliveries(
+        self, contact: Contact, kinds: tuple[EmailKind, ...], now: datetime
+    ) -> None:
+        statement = (
+            select(ContactRecord)
+            .where(ContactRecord.id == contact.id)
+            .options(*self._aggregate_options())
+        )
+        try:
+            async with self._session_factory() as session, session.begin():
+                record = await session.scalar(statement)
+                if record is None:
+                    raise PersistenceUnavailable
+                record.status = contact.status.value
+                self._sync_analysis(record, contact.analysis)
+                existing_statement = select(DeliveryOutboxRecord.kind).where(
+                    DeliveryOutboxRecord.contact_id == contact.id
+                )
+                existing_kinds = set((await session.scalars(existing_statement)).all())
+                for kind in kinds:
+                    if kind.value in existing_kinds:
+                        continue
+                    session.add(
+                        DeliveryOutboxRecord(
+                            id=f"{contact.id}:{kind.value}",
+                            contact_id=contact.id,
+                            kind=kind.value,
+                            status=OutboxStatus.PENDING.value,
+                            attempts=0,
+                            next_attempt_at=now,
+                        )
+                    )
+        except PersistenceUnavailable:
+            raise
+        except SQLAlchemyError as exc:
+            raise PersistenceUnavailable from exc
+
+    @staticmethod
+    def _aggregate_options() -> tuple[ExecutableOption, ExecutableOption]:
+        return (
+            selectinload(ContactRecord.analysis),
+            selectinload(ContactRecord.deliveries),
+        )
 
     @staticmethod
     def _sync_analysis(record: ContactRecord, analysis: AIAnalysis | None) -> None:
@@ -143,4 +200,84 @@ class SQLAlchemyContactRepository:
             status=ContactStatus(record.status),
             analysis=analysis,
             deliveries=deliveries,
+        )
+
+
+class SQLAlchemyDeliveryOutbox:
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+        self._session_factory = session_factory
+
+    async def claim_due(
+        self,
+        now: datetime,
+        *,
+        limit: int,
+        lease_seconds: int,
+        contact_id: str | None = None,
+    ) -> list[DeliveryJob]:
+        due = or_(
+            DeliveryOutboxRecord.status.in_(
+                (OutboxStatus.PENDING.value, OutboxStatus.RETRY_SCHEDULED.value)
+            )
+            & (DeliveryOutboxRecord.next_attempt_at <= now),
+            (DeliveryOutboxRecord.status == OutboxStatus.PROCESSING.value)
+            & (DeliveryOutboxRecord.locked_until <= now),
+        )
+        statement = (
+            select(DeliveryOutboxRecord)
+            .where(due)
+            .order_by(DeliveryOutboxRecord.next_attempt_at, DeliveryOutboxRecord.id)
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+        )
+        if contact_id is not None:
+            statement = statement.where(DeliveryOutboxRecord.contact_id == contact_id)
+        try:
+            async with self._session_factory() as session, session.begin():
+                records = list((await session.scalars(statement)).all())
+                jobs = []
+                for record in records:
+                    record.status = OutboxStatus.PROCESSING.value
+                    record.attempts += 1
+                    record.locked_until = now + timedelta(seconds=lease_seconds)
+                    jobs.append(self._to_job(record))
+                return jobs
+        except SQLAlchemyError as exc:
+            raise PersistenceUnavailable from exc
+
+    async def save_result(self, job: DeliveryJob, contact: Contact) -> None:
+        contact_statement = (
+            select(ContactRecord)
+            .where(ContactRecord.id == contact.id)
+            .options(*SQLAlchemyContactRepository._aggregate_options())
+        )
+        try:
+            async with self._session_factory() as session, session.begin():
+                job_record = await session.get(DeliveryOutboxRecord, job.id)
+                contact_record = await session.scalar(contact_statement)
+                if job_record is None or contact_record is None:
+                    raise PersistenceUnavailable
+                job_record.status = job.status.value
+                job_record.attempts = job.attempts
+                job_record.next_attempt_at = job.next_attempt_at
+                job_record.locked_until = job.locked_until
+                job_record.error_code = job.error_code
+                contact_record.status = contact.status.value
+                SQLAlchemyContactRepository._sync_deliveries(contact_record, contact.deliveries)
+        except PersistenceUnavailable:
+            raise
+        except SQLAlchemyError as exc:
+            raise PersistenceUnavailable from exc
+
+    @staticmethod
+    def _to_job(record: DeliveryOutboxRecord) -> DeliveryJob:
+        return DeliveryJob(
+            id=record.id,
+            contact_id=record.contact_id,
+            kind=EmailKind(record.kind),
+            status=OutboxStatus(record.status),
+            attempts=record.attempts,
+            next_attempt_at=record.next_attempt_at,
+            locked_until=record.locked_until,
+            error_code=record.error_code,
         )

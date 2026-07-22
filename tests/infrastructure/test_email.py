@@ -40,9 +40,11 @@ def gateway(handler: httpx.MockTransport) -> ResendEmailGateway:
 @pytest.mark.asyncio
 async def test_gateway_sends_separate_safe_owner_and_user_messages() -> None:
     payloads: list[dict[str, object]] = []
+    idempotency_keys: list[str] = []
 
     def handle(request: httpx.Request) -> httpx.Response:
         payloads.append(json.loads(request.content))
+        idempotency_keys.append(request.headers["Idempotency-Key"])
         return httpx.Response(200, json={"id": f"message-{len(payloads)}"})
 
     value = gateway(httpx.MockTransport(handle))
@@ -58,6 +60,7 @@ async def test_gateway_sends_separate_safe_owner_and_user_messages() -> None:
     assert "owner@example.com" not in json.dumps(payloads[1])
     assert "&lt;script&gt;" in str(payloads[0]["html"])
     assert "<script>" not in str(payloads[0]["html"])
+    assert idempotency_keys == ["contact/contact-1/owner", "contact/contact-1/user"]
 
 
 @pytest.mark.asyncio
@@ -89,9 +92,10 @@ async def test_disabled_gateway_never_sends() -> None:
         from_address="sender@example.com",
         owner_email="owner@example.com",
     )
-    with pytest.raises(EmailDeliveryError, match="disabled"):
+    with pytest.raises(EmailDeliveryError, match="disabled") as caught:
         await value.send_user(contact())
     assert calls == 0
+    assert caught.value.retryable is False
 
 
 @pytest.mark.asyncio

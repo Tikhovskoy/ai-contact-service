@@ -8,6 +8,7 @@ from uuid import uuid4
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from contact_service.presentation.errors import unexpected_problem
 from contact_service.presentation.problems import problem_response
 
 LOGGER = logging.getLogger("contact_service.access")
@@ -128,6 +129,34 @@ class BodyLimitMiddleware:
             request_id=request_id_from_scope(scope),
         )
         await response(scope, _empty_receive, send)
+
+
+class UnexpectedErrorMiddleware:
+    """Преобразовывать неожиданные ошибки внутри CORS-обёртки без утечки деталей."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        response_started = False
+
+        async def tracked_send(message: Message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, tracked_send)
+        except Exception:
+            if response_started:
+                raise
+            request_id = request_id_from_scope(scope)
+            response = unexpected_problem(request_id)
+            await response(scope, _empty_receive, send)
 
 
 class RequestBodyTooLarge(Exception):
