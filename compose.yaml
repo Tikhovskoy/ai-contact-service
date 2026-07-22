@@ -9,14 +9,23 @@ x-service-environment: &service-environment
   CONTACT_EMAIL_ENABLED: "false"
 
 services:
+  migrate:
+    build: .
+    command: ["alembic", "upgrade", "head"]
+    environment: *service-environment
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
   api:
     build: .
     environment: *service-environment
     ports:
       - "8000:8000"
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
     healthcheck:
@@ -37,8 +46,8 @@ services:
     command: ["python", "-m", "contact_service.worker"]
     environment: *service-environment
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
     restart: unless-stopped
