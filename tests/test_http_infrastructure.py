@@ -63,22 +63,38 @@ async def test_liveness_has_request_id_and_access_event(
 
 
 @pytest.mark.asyncio
-async def test_cors_allows_only_configured_origin() -> None:
+async def test_cors_allows_only_configured_origin_and_logs_preflight(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     app = build_test_app()
     transport = ASGITransport(app=app)
+    request_id = "preflight_123456"
     async with AsyncClient(transport=transport, base_url="http://testserver") as client:
         allowed = await client.options(
             "/test/echo",
             headers={
                 "Origin": "https://allowed.example",
                 "Access-Control-Request-Method": "POST",
+                "X-Request-ID": request_id,
             },
         )
         denied = await client.get("/api/health/live", headers={"Origin": "https://denied.example"})
 
     assert allowed.status_code == 200
     assert allowed.headers["access-control-allow-origin"] == "https://allowed.example"
+    assert allowed.headers["X-Request-ID"] == request_id
     assert "access-control-allow-origin" not in denied.headers
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line]
+    preflight = cast(
+        Any,
+        next(
+            event
+            for event in events
+            if event["event"] == "request_completed" and event["method"] == "OPTIONS"
+        ),
+    )
+    assert preflight["request_id"] == request_id
+    assert preflight["status_code"] == 200
 
 
 @pytest.mark.asyncio

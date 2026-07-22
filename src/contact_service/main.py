@@ -144,7 +144,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         max_body_bytes=resolved_settings.max_request_body_bytes,
     )
     app.add_middleware(UnexpectedErrorMiddleware)
-    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(resolved_settings.cors_origins),
@@ -153,4 +152,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_headers=["Content-Type", "Idempotency-Key", "X-Request-ID"],
         expose_headers=["X-Request-ID", "Retry-After"],
     )
+    app.add_middleware(RequestContextMiddleware)
     return app
