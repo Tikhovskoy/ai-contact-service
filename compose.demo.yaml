@@ -1,0 +1,16 @@
+x-demo-environment: &demo-environment
+  CONTACT_AI_ENABLED: "true"
+  CONTACT_AI_API_KEY: ${CONTACT_AI_API_KEY:?Укажите CONTACT_AI_API_KEY в .env.demo}
+  CONTACT_EMAIL_ENABLED: "true"
+  CONTACT_EMAIL_API_KEY: ${CONTACT_EMAIL_API_KEY:?Укажите CONTACT_EMAIL_API_KEY в .env.demo}
+  CONTACT_EMAIL_FROM: ${CONTACT_EMAIL_FROM:?Укажите подтверждённого отправителя}
+  CONTACT_OWNER_EMAIL: ${CONTACT_OWNER_EMAIL:?Укажите email владельца}
+  CONTACT_HMAC_SECRET: ${CONTACT_HMAC_SECRET:?Укажите случайный HMAC-секрет}
+
+services:
+  api:
+    environment:
+      <<: *demo-environment
+  worker:
+    environment:
+      <<: *demo-environment

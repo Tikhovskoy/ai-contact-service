@@ -1,9 +1,9 @@
 # Сервис обратной связи
 
 Асинхронный FastAPI backend для формы обратной связи лендинга. Сервис проверяет и сохраняет
-обращение до вызова best-effort AI-анализа и двух независимых транзакционных email-доставок.
-Отказы внешних провайдеров сохраняются как деградированные статусы и не приводят к потере
-обращения.
+обращение до вызова best-effort AI-анализа. Две независимые email-доставки проходят через
+transactional outbox: задачи создаются в той же транзакции, что и состояние обращения, а API
+и отдельный worker безопасно продолжают незавершённую обработку.
 
 ## Быстрый запуск
 
@@ -18,7 +18,8 @@ uv run uvicorn contact_service.main:create_app --factory --host 0.0.0.0 --port 8
 
 Swagger доступен по адресу `http://localhost:8000/docs`, readiness — по адресу
 `http://localhost:8000/api/health/ready`. AI и email по умолчанию отключены: локально обращение
-надёжно сохраняется, а API возвращает `202` со статусом доставки `queued`.
+надёжно сохраняется, а API честно возвращает `partial` и `delivery.status=failed`, не обещая
+невозможную доставку. Полный цикл с реальными провайдерами описан ниже.
 
 ```bash
 curl -i http://localhost:8000/api/contact \
@@ -36,7 +37,7 @@ curl -i http://localhost:8000/api/contact \
 |---|---|---|
 | `POST` | `/api/contact` | Проверить, сохранить, проанализировать обращение и запустить две email-доставки |
 | `GET` | `/api/health/live` | Liveness процесса и event loop |
-| `GET` | `/api/health/ready` | Readiness: БД критична, Redis отражается как degraded |
+| `GET` | `/api/health/ready` | Readiness: БД критична всегда, Redis — в production |
 | `GET` | `/api/metrics` | Защищённые bearer-токеном агрегаты; endpoint выключен по умолчанию |
 | `GET` | `/docs`, `/redoc`, `/openapi.json` | Интерактивная и сгенерированная документация |
 
@@ -45,8 +46,10 @@ curl -i http://localhost:8000/api/contact \
 Максимальное тело запроса — 16 КиБ. Необязательный `Idempotency-Key` содержит 16–128 безопасных
 символов; повторное использование с другим payload возвращает `409`.
 
-Статусы: `201`, когда оба письма отправлены; `202`, когда обращение сохранено, но доставке нужен
-retry; `400` для malformed JSON; `413` для превышения body limit; `415` для неверного Content-Type;
+Статусы: `201 accepted`, когда оба письма отправлены; `202 processing` и
+`delivery.status=retry_scheduled`, когда durable worker повторит доставку; `201 partial` и
+`delivery.status=failed` для terminal failure без ложного обещания retry; `400` для malformed JSON;
+`413` для превышения body limit; `415` для неверного Content-Type;
 `422` для validation; `429` для rate limit; `503` только когда критическая зависимость не позволяет
 безопасно принять обращение. Ошибки используют `application/problem+json` и корреляционный
 `X-Request-ID`.
@@ -66,8 +69,10 @@ presentation (FastAPI schemas/routes/middleware)
 
 ```text
 HTTP safety -> validation -> HMAC rate key -> SubmitContact -> DB create
-  -> AI adapter/fallback -> DB status -> owner email -> DB status
-  -> user email -> final DB status -> 201/202 -> JSONL access event
+  -> AI adapter/fallback -> DB transaction(contact + two outbox jobs)
+  -> immediate outbox attempt -> 201/202 -> JSONL access event
+background worker -> claim with lease -> provider idempotency key
+  -> sent | bounded exponential retry | terminal failure
 ```
 
 База данных — source of truth. Понятия provider SDK не проникают в domain/application.
@@ -95,6 +100,10 @@ HTTP safety -> validation -> HMAC rate key -> SubmitContact -> DB create
 | `CONTACT_EMAIL_API_KEY` | пусто | да | Bearer key Resend |
 | `CONTACT_EMAIL_FROM` | sandbox sender Resend | нет | В production нужен подтверждённый отправитель |
 | `CONTACT_OWNER_EMAIL` | placeholder | конфигурационные PII | Получатель owner-уведомления |
+| `CONTACT_EMAIL_MAX_ATTEMPTS` | `5` | нет | Максимум попыток durable-доставки |
+| `CONTACT_EMAIL_RETRY_BASE_SECONDS` | `5` | нет | Начальная задержка exponential backoff |
+| `CONTACT_EMAIL_RETRY_MAX_SECONDS` | `300` | нет | Верхняя граница задержки retry |
+| `CONTACT_EMAIL_DELIVERY_LEASE_SECONDS` | `30` | нет | Lease захваченной worker-задачи |
 | `CONTACT_METRICS_ENABLED` | `false` | нет | Включает агрегированный endpoint |
 | `CONTACT_METRICS_TOKEN` | пусто | да | Авторизация metrics endpoint |
 | `CONTACT_LOG_FILE` | `logs/app.jsonl` | нет | Ротируемый JSONL с копией в stdout |
@@ -118,8 +127,10 @@ markdown или schema-invalid output превращаются в `analysis.stat
 
 Владелец и пользователь получают разные text+HTML письма. Owner-письмо содержит экранированные
 данные и проверенный Reply-To. User-письмо не раскрывает owner address и AI metadata. Provider calls
-используют стабильный idempotency key. Retryable failure сохраняется как `retry_required`, permanent
-provider `4xx` — как `failed`.
+используют стабильный idempotency key. Outbox хранит число попыток, время следующей попытки, lease и
+terminal state. Retryable failure получает bounded exponential backoff, permanent provider `4xx` —
+`failed`. Упавший worker безопасно продолжает просроченный lease; повтор HTTP-запроса с тем же ключом
+также возобновляет due-этапы, не создавая второе обращение.
 
 SQLite удобен локально, PostgreSQL обязателен для production. Схемой управляет Alembic. Redis
 выполняет атомарный fixed window через Lua. Ключ limiter — HMAC(IP,email), raw identifiers не
@@ -156,9 +167,24 @@ docker compose down
 ```
 
 Multi-stage image запускается non-root пользователем, содержит locked runtime dependencies и
-применяет Alembic migrations до `exec` Uvicorn. Compose предоставляет PostgreSQL и Redis с
-healthchecks и persistent DB volume. Профиль `mail-debug` поднимает Mailpit для ручной проверки;
-production-доставка использует HTTPS-адаптер Resend.
+применяет Alembic migrations до запуска процесса. Compose предоставляет API, outbox worker,
+PostgreSQL и Redis с healthchecks и persistent DB volume. Профиль `mail-debug` поднимает Mailpit
+для ручной проверки; production-доставка использует HTTPS-адаптер Resend.
+
+### Демонстрация полного цикла
+
+Секреты не хранятся в репозитории. Скопируйте `.env.demo.example` в `.env.demo`, укажите ключи,
+подтверждённого Resend-отправителя и реальный адрес владельца, затем запустите:
+
+```powershell
+Copy-Item .env.demo.example .env.demo
+# заполнить .env.demo локальными значениями
+.\scripts\smoke_demo.ps1
+```
+
+Скрипт применяет `compose.demo.yaml`, включает обоих провайдеров и проверяет ответ
+`ai.status=completed`, `delivery.status=sent`. По умолчанию он удаляет тестовый стек и том в
+`finally`; ключ `-KeepRunning` оставляет окружение для ручной проверки двух записей в Resend.
 
 Публичный deploy URL не заявляется без реального remote smoke. Проверенный local Compose является
 воспроизводимым вариантом демонстрации. Для production потребуются PostgreSQL, Redis, API key
@@ -166,16 +192,16 @@ OpenAI-compatible провайдера, Resend key и подтверждённы
 
 ## Известные ограничения
 
-Статусы email retry сохраняются надёжно, но background worker/outbox пока не выполняет повторную
-доставку автоматически. Это первое необязательное production-улучшение. Метрики хранятся в памяти;
-для multi-worker deployment следует подключить Prometheus или durable aggregation.
+Метрики хранятся в памяти и расходятся между несколькими API workers; для масштабируемого deployment
+следует подключить Prometheus/OpenTelemetry или durable aggregation. Реальный demo-вызов провайдеров
+требует пользовательских API keys, подтверждённого домена и доступной квоты.
 
 ## Traceability требований
 
 | Требование | Реализация | Доказательство |
 |---|---|---|
 | Contact endpoint и validation | presentation schemas/routes | endpoint/schema tests, OpenAPI |
-| Два отдельных письма | Resend gateway и templates | adapter/partial-failure tests |
+| Два отдельных письма | Resend gateway, templates, transactional outbox и worker | adapter/outbox/partial-failure tests |
 | AI и graceful fallback | structured adapter + SubmitContact | adapter/application failure tests |
 | Persistence/idempotency | async SQLAlchemy + unique constraint | repository/endpoint repeat tests |
 | Rate limiting | Redis Lua / memory test adapter | concurrency, expiry, Redis-down и HTTP 429 tests |
@@ -185,8 +211,25 @@ OpenAI-compatible провайдера, Resend key и подтверждённы
 
 ## Использование AI при разработке
 
-AI применялся для декомпозиции требований, сравнения архитектурных вариантов, подготовки реализаций
-и перечисления тест-кейсов. Промпты акцентировали layered boundaries, partial-failure semantics,
-PII-free logging и adversarial cases. Весь принятый код проверен относительно архитектуры,
-отформатирован, типизирован и протестирован; предположения, не прошедшие tests/tool checks,
-исправлялись вручную.
+Ниже приведены воспроизводимые промпты, использованные как инженерные задания. Ответы AI не
+принимались автоматически: код сверялся с архитектурой, запускались Ruff, mypy, pytest, Alembic,
+security-аудит и container smoke.
+
+1. Архитектура: «Спроектируй backend формы обратной связи на FastAPI как модульный монолит.
+   Presentation зависит от application, application — только от domain ports; SQLAlchemy, Redis,
+   OpenAI-compatible API и Resend должны быть сменными адаптерами. Сравни прямую доставку и
+   transactional outbox, учитывая падение процесса между внешним эффектом и commit».
+   Принято разделение слоёв и outbox; вручную ограничено число абстракций реальными границами.
+2. Безопасность: «Составь adversarial-набор для Unicode-имени, E.164, email/comment с CRLF,
+   oversized body, prompt injection, HTML injection, подмены proxy headers и повторного
+   Idempotency-Key. В логах не должно быть PII, body, Authorization и секретов».
+   Приняты тест-кейсы; конкретные лимиты и публичные problem-коды согласованы вручную.
+3. Отказы: «Определи контракт для AI timeout/429/5xx/invalid schema и двух независимых email
+   доставок: retryable и permanent failure должны различаться. Предложи bounded exponential
+   backoff, lease, max attempts и provider idempotency key; readiness должен учитывать критичность
+   Redis в production».
+   Приняты failure semantics; значения backoff/lease сделаны типизированной конфигурацией.
+4. Ревью: «Проверь реализацию на ложные обещания retry, разрыв DB/provider state, CORS для ранних
+   413/415/422/500, отсутствие диагностики и мусор в Git. Для каждого замечания потребуй
+   воспроизводимый тест».
+   По результату добавлены worker/outbox, безопасные события, CORS-регрессии и repository audit.
