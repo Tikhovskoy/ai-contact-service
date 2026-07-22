@@ -1,17 +1,17 @@
-# ADR 0001: Modular monolith with ports at external boundaries
+# ADR 0001: Модульный монолит с портами на внешних границах
 
-## Status
+## Статус
 
-Accepted.
+Принято.
 
-## Decision
+## Решение
 
-Use one FastAPI process with presentation, application, domain and infrastructure packages. Domain
-and application depend only on domain contracts. SQLAlchemy, Redis, provider HTTP and FastAPI remain
-outside those packages. The composition root constructs concrete adapters.
+Использовать единый процесс FastAPI с пакетами представления, приложения, домена и инфраструктуры.
+Домен и приложение зависят только от доменных контрактов. SQLAlchemy, Redis, HTTP-клиенты провайдеров
+и FastAPI остаются за пределами этих пакетов. Конкретные адаптеры создаются в корне композиции.
 
-## Consequences
+## Последствия
 
-The contact flow remains easy to trace and deploy while provider and persistence adapters are
-replaceable in tests. This avoids both route-level business logic and unnecessary microservice
-coordination. New abstractions are added only for an actual external boundary.
+Поток обработки обращения остаётся простым для трассировки и развёртывания, а адаптеры провайдеров
+и хранилища можно заменять в тестах. Это исключает бизнес-логику на уровне маршрутов и ненужную
+координацию микросервисов. Новые абстракции добавляются только для реальных внешних границ.

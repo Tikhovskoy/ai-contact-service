@@ -1,18 +1,20 @@
-# ADR 0002: Persist first and expose degraded delivery states
+# ADR 0002: Сначала сохранять, затем сообщать о частичной доставке
 
-## Status
+## Статус
 
-Accepted.
+Принято.
 
-## Decision
+## Решение
 
-Critical database failure returns `503` before AI/email side effects. AI is always best effort.
-Owner and user emails are attempted independently and each result is persisted. Both sent produces
-`201`; any retry-required delivery produces `202`. Idempotency is protected by an HMAC-scoped key and
-a unique database constraint.
+При критическом сбое базы данных возвращать `503` до побочных эффектов AI и email. AI-анализ всегда
+выполняется по принципу best effort. Письма владельцу и пользователю отправляются независимо, каждый
+результат сохраняется. Успешная отправка обоих писем даёт `201`, необходимость повторной доставки —
+`202`. Идемпотентность защищена HMAC-ключом с ограниченной областью действия и уникальным ограничением
+базы данных.
 
-## Consequences
+## Последствия
 
-Users do not need to resubmit a safely stored contact because an optional provider is unavailable.
-Operations can distinguish a lost request from a queued side effect. A background outbox worker is a
-future improvement; the public status model already supports it without contract changes.
+Пользователю не требуется повторно отправлять надёжно сохранённое обращение из-за недоступности
+необязательного провайдера. Эксплуатация может отличить потерянный запрос от отложенного побочного
+эффекта. Фоновый обработчик outbox остаётся будущим улучшением; публичная модель статусов уже
+поддерживает его без изменения контракта.
