@@ -1,0 +1,31 @@
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+
+# Python tooling and build output
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+*.egg-info/
+.venv/
+.uv-cache/
+
+# Runtime state
+logs/
+*.db
+*.sqlite3
+
+# Local agent and source-analysis artifacts
+/AGENTS.md
+/.agents/
+/docs/AUTONOMOUS_PROGRESS.md
+/docs/AUTONOMOUS_EXECUTION_PLAN.md
+/docs/MASTER_GOAL_PROMPT.md
+/TECHNICAL_RESEARCH.md
+/tmp/pdfs/

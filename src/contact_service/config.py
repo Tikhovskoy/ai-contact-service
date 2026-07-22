@@ -1,0 +1,98 @@
+"""Типизированная конфигурация, загружаемая только корнем композиции."""
+
+from email.utils import parseaddr
+from enum import StrEnum
+from pathlib import Path
+
+from pydantic import EmailStr, SecretStr, TypeAdapter, ValidationError, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class AppEnvironment(StrEnum):
+    """Поддерживаемые профили запуска."""
+
+    LOCAL = "local"
+    TEST = "test"
+    PRODUCTION = "production"
+
+
+class Settings(BaseSettings):
+    """Проверенная конфигурация запуска.
+
+    Секреты представлены ``SecretStr``, поэтому ``repr`` и логи не раскрывают их случайно.
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_prefix="CONTACT_",
+        extra="ignore",
+        frozen=True,
+    )
+
+    app_environment: AppEnvironment = AppEnvironment.LOCAL
+    app_name: str = "Сервис обратной связи"
+    app_version: str = "0.1.0"
+    debug: bool = False
+    cors_origins: tuple[str, ...] = ("http://localhost:3000",)
+    trusted_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "testserver")
+    max_request_body_bytes: int = 16 * 1024
+    database_url: str = "sqlite+aiosqlite:///./contact_service.db"
+    redis_url: str | None = None
+    rate_limit_requests: int = 5
+    rate_limit_window_seconds: int = 60
+    trust_proxy_headers: bool = False
+    trusted_proxy_ips: tuple[str, ...] = ()
+    log_file: Path = Path("logs/app.jsonl")
+    log_max_bytes: int = 10 * 1024 * 1024
+    log_backup_count: int = 5
+    metrics_enabled: bool = False
+    metrics_token: SecretStr | None = None
+    ai_api_key: SecretStr | None = None
+    ai_base_url: str = "https://api.openai.com/v1"
+    ai_model: str = "gpt-4.1-mini"
+    ai_enabled: bool = False
+    ai_timeout_seconds: float = 5.0
+    ai_max_attempts: int = 2
+    email_api_key: SecretStr | None = None
+    email_enabled: bool = False
+    email_base_url: str = "https://api.resend.com"
+    email_from: str = "Сервис обратной связи <onboarding@resend.dev>"
+    owner_email: str = "owner@example.com"
+    email_timeout_seconds: float = 5.0
+    hmac_secret: SecretStr | None = None
+
+    @model_validator(mode="after")
+    def validate_production_safety(self) -> "Settings":
+        """Отклонить небезопасную или неполную production-конфигурацию."""
+        if self.app_environment is AppEnvironment.PRODUCTION:
+            if self.debug:
+                raise ValueError("режим отладки должен быть отключён в production")
+            if self.hmac_secret is None:
+                raise ValueError("hmac_secret обязателен в production")
+            if "*" in self.cors_origins or "*" in self.trusted_hosts:
+                raise ValueError("wildcard для origin и host запрещён в production")
+            if not self.database_url.startswith("postgresql+asyncpg://"):
+                raise ValueError("database_url в production должен использовать postgresql+asyncpg")
+            if self.redis_url is None:
+                raise ValueError("redis_url обязателен в production")
+            if self.trust_proxy_headers and not self.trusted_proxy_ips:
+                raise ValueError("trusted_proxy_ips обязателен при доверии proxy-заголовкам")
+        if self.max_request_body_bytes < 1024:
+            raise ValueError("max_request_body_bytes должен быть не меньше 1024")
+        if not 1 <= self.ai_max_attempts <= 2:
+            raise ValueError("ai_max_attempts должен быть равен одному или двум")
+        if not 0.1 <= self.ai_timeout_seconds <= 10:
+            raise ValueError("ai_timeout_seconds должен быть от 0.1 до 10")
+        if not 0.1 <= self.email_timeout_seconds <= 10:
+            raise ValueError("email_timeout_seconds должен быть от 0.1 до 10")
+        if any(character in self.email_from + self.owner_email for character in ("\r", "\n")):
+            raise ValueError("email-конфигурация содержит управляющие символы")
+        try:
+            TypeAdapter(EmailStr).validate_python(self.owner_email)
+            _, from_address = parseaddr(self.email_from)
+            TypeAdapter(EmailStr).validate_python(from_address)
+        except ValidationError as exc:
+            raise ValueError("email-конфигурация содержит некорректный адрес") from exc
+        if self.rate_limit_requests < 1 or self.rate_limit_window_seconds < 1:
+            raise ValueError("параметры rate limit должны быть положительными")
+        return self
