@@ -1,5 +1,5 @@
 from collections.abc import AsyncGenerator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -9,6 +9,7 @@ from contact_service.domain.models import (
     AnalysisStatus,
     Contact,
     ContactCategory,
+    ContactStatus,
     DeliveryReceipt,
     DeliveryStatus,
     EmailKind,
@@ -98,12 +99,13 @@ async def test_outbox_schedules_claims_and_atomically_saves_delivery(
 
     jobs = await outbox.claim_due(now, limit=2, lease_seconds=30)
     jobs[0].mark_sent()
-    value.record_delivery(DeliveryReceipt(jobs[0].kind, DeliveryStatus.SENT, "provider-message"))
-    await outbox.save_result(jobs[0], value)
+    receipt = DeliveryReceipt(jobs[0].kind, DeliveryStatus.SENT, "provider-message")
+    saved = await outbox.save_result(jobs[0], receipt)
     restored = await repository.find_by_id(value.id)
 
     assert len(jobs) == 2
     assert all(job.attempts == 1 for job in jobs)
+    assert saved is True
     assert restored is not None
     assert restored.deliveries[jobs[0].kind].status is DeliveryStatus.SENT
     assert jobs[0].status is OutboxStatus.SENT
@@ -122,9 +124,107 @@ async def test_outbox_does_not_claim_future_retry(engine: AsyncEngine) -> None:
     await repository.schedule_deliveries(value, (EmailKind.OWNER,), now)
     jobs = await outbox.claim_due(now, limit=1, lease_seconds=30)
     jobs[0].schedule_retry(now.replace(hour=1), "timeout")
-    value.record_delivery(
-        DeliveryReceipt(EmailKind.OWNER, DeliveryStatus.RETRY_REQUIRED, error_code="timeout")
+    await outbox.save_result(
+        jobs[0],
+        DeliveryReceipt(
+            EmailKind.OWNER,
+            DeliveryStatus.RETRY_REQUIRED,
+            error_code="timeout",
+        ),
     )
-    await outbox.save_result(jobs[0], value)
 
     assert await outbox.claim_due(now, limit=1, lease_seconds=30) == []
+
+
+@pytest.mark.asyncio
+async def test_outbox_recomputes_contact_status_for_independent_delivery_results(
+    engine: AsyncEngine,
+) -> None:
+    session_factory = create_session_factory(engine)
+    repository = SQLAlchemyContactRepository(session_factory)
+    outbox = SQLAlchemyDeliveryOutbox(session_factory)
+    value = contact()
+    await repository.create(value, None)
+    value.start_processing()
+    value.attach_analysis(AIAnalysis(status=AnalysisStatus.UNAVAILABLE, reason_code="test"))
+    now = datetime(2026, 7, 22, tzinfo=UTC)
+    await repository.schedule_deliveries(value, (EmailKind.OWNER, EmailKind.USER), now)
+    jobs = await outbox.claim_due(now, limit=2, lease_seconds=30)
+    for job in jobs:
+        job.mark_sent()
+
+    results = []
+    for job in jobs:
+        results.append(
+            await outbox.save_result(
+                job,
+                DeliveryReceipt(
+                    job.kind,
+                    DeliveryStatus.SENT,
+                    f"provider-{job.kind.value}",
+                ),
+            )
+        )
+    restored = await repository.find_by_id(value.id)
+
+    assert results == [True, True]
+    assert restored is not None
+    assert restored.status is ContactStatus.ACCEPTED
+    assert set(restored.deliveries) == {EmailKind.OWNER, EmailKind.USER}
+
+
+@pytest.mark.asyncio
+async def test_expired_claim_cannot_overwrite_newer_delivery_result(
+    engine: AsyncEngine,
+) -> None:
+    session_factory = create_session_factory(engine)
+    repository = SQLAlchemyContactRepository(session_factory)
+    outbox = SQLAlchemyDeliveryOutbox(session_factory)
+    value = contact()
+    await repository.create(value, None)
+    value.start_processing()
+    value.attach_analysis(AIAnalysis(status=AnalysisStatus.UNAVAILABLE, reason_code="test"))
+    now = datetime(2026, 7, 22, tzinfo=UTC)
+    await repository.schedule_deliveries(value, (EmailKind.OWNER,), now)
+    old_job = (await outbox.claim_due(now, limit=1, lease_seconds=30))[0]
+    new_job = (await outbox.claim_due(now + timedelta(seconds=31), limit=1, lease_seconds=30))[0]
+    old_job.mark_sent()
+    new_job.mark_sent()
+
+    stale_saved = await outbox.save_result(
+        old_job,
+        DeliveryReceipt(EmailKind.OWNER, DeliveryStatus.SENT, "stale-provider-id"),
+    )
+    current_saved = await outbox.save_result(
+        new_job,
+        DeliveryReceipt(EmailKind.OWNER, DeliveryStatus.SENT, "current-provider-id"),
+    )
+    restored = await repository.find_by_id(value.id)
+
+    assert stale_saved is False
+    assert current_saved is True
+    assert restored is not None
+    assert restored.deliveries[EmailKind.OWNER].provider_message_id == "current-provider-id"
+
+
+@pytest.mark.asyncio
+async def test_terminal_outbox_state_is_saved_without_contact_aggregate(
+    engine: AsyncEngine,
+) -> None:
+    session_factory = create_session_factory(engine)
+    repository = SQLAlchemyContactRepository(session_factory)
+    outbox = SQLAlchemyDeliveryOutbox(session_factory)
+    value = contact()
+    await repository.create(value, None)
+    value.start_processing()
+    value.attach_analysis(AIAnalysis(status=AnalysisStatus.UNAVAILABLE, reason_code="test"))
+    now = datetime(2026, 7, 22, tzinfo=UTC)
+    await repository.schedule_deliveries(value, (EmailKind.OWNER,), now)
+    job = (await outbox.claim_due(now, limit=1, lease_seconds=30))[0]
+    job.mark_failed("contact_unavailable")
+
+    saved = await outbox.mark_terminal(job, "contact_unavailable")
+    reclaimed = await outbox.claim_due(now + timedelta(hours=1), limit=1, lease_seconds=30)
+
+    assert saved is True
+    assert reclaimed == []

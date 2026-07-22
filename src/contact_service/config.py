@@ -2,6 +2,7 @@
 
 from email.utils import parseaddr
 from enum import StrEnum
+from math import ceil
 from pathlib import Path
 
 from pydantic import EmailStr, SecretStr, TypeAdapter, ValidationError, model_validator
@@ -97,8 +98,12 @@ class Settings(BaseSettings):
             raise ValueError("email_retry_base_seconds должен быть положительным")
         if self.email_retry_max_seconds < self.email_retry_base_seconds:
             raise ValueError("email_retry_max_seconds не может быть меньше базовой задержки")
-        if self.email_delivery_lease_seconds < 5:
-            raise ValueError("email_delivery_lease_seconds должен быть не меньше 5")
+        minimum_lease = ceil(self.email_timeout_seconds) + 5
+        if self.email_delivery_lease_seconds < minimum_lease:
+            raise ValueError(
+                "email_delivery_lease_seconds должен превышать timeout провайдера "
+                "минимум на 5 секунд"
+            )
         if not 0.1 <= self.worker_poll_seconds <= 60:
             raise ValueError("worker_poll_seconds должен быть от 0.1 до 60")
         if not 1 <= self.worker_batch_size <= 100:

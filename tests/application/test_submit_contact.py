@@ -32,6 +32,7 @@ class FakeRepository:
         self.saved_statuses: list[ContactStatus] = []
         self.fail_create = False
         self.jobs: dict[str, DeliveryJob] = {}
+        self.claim_limits: list[int] = []
 
     async def find_by_id(self, contact_id: str) -> Contact | None:
         value = self.contacts.get(contact_id)
@@ -68,6 +69,7 @@ class FakeRepository:
                     status=OutboxStatus.PENDING,
                     attempts=0,
                     next_attempt_at=now,
+                    claim_token="",
                 ),
             )
 
@@ -79,23 +81,52 @@ class FakeRepository:
         lease_seconds: int,
         contact_id: str | None = None,
     ) -> list[DeliveryJob]:
+        self.claim_limits.append(limit)
         due = [
             job
             for job in self.jobs.values()
-            if job.status in {OutboxStatus.PENDING, OutboxStatus.RETRY_SCHEDULED}
-            and job.next_attempt_at <= now
+            if (
+                (
+                    job.status in {OutboxStatus.PENDING, OutboxStatus.RETRY_SCHEDULED}
+                    and job.next_attempt_at <= now
+                )
+                or (
+                    job.status is OutboxStatus.PROCESSING
+                    and job.locked_until is not None
+                    and job.locked_until <= now
+                )
+            )
             and (contact_id is None or job.contact_id == contact_id)
         ][:limit]
         for job in due:
             job.status = OutboxStatus.PROCESSING
             job.attempts += 1
             job.locked_until = now + timedelta(seconds=lease_seconds)
+            job.claim_token = f"claim-{job.attempts}"
         return deepcopy(due)
 
-    async def save_result(self, job: DeliveryJob, contact: Contact) -> None:
-        self.jobs[job.id] = deepcopy(job)
-        self.contacts[contact.id] = deepcopy(contact)
+    async def save_result(self, job: DeliveryJob, receipt: DeliveryReceipt) -> bool:
+        current = self.jobs[job.id]
+        if current.status is not OutboxStatus.PROCESSING or current.claim_token != job.claim_token:
+            return False
+        stored_job = deepcopy(job)
+        stored_job.claim_token = ""
+        self.jobs[job.id] = stored_job
+        contact = self.contacts[job.contact_id]
+        contact.record_delivery(receipt)
+        contact.accept_if_delivered()
         self.saved_statuses.append(contact.status)
+        return True
+
+    async def mark_terminal(self, job: DeliveryJob, error_code: str) -> bool:
+        current = self.jobs[job.id]
+        if current.status is not OutboxStatus.PROCESSING or current.claim_token != job.claim_token:
+            return False
+        stored_job = deepcopy(job)
+        stored_job.claim_token = ""
+        stored_job.error_code = error_code
+        self.jobs[job.id] = stored_job
+        return True
 
 
 class FakeAnalyzer:
@@ -202,6 +233,7 @@ async def test_happy_path_persists_each_observable_stage() -> None:
     assert result.user_delivery_status is DeliveryStatus.SENT
     assert email.calls == [EmailKind.OWNER, EmailKind.USER]
     assert repository.saved_statuses[-1] is ContactStatus.ACCEPTED
+    assert repository.claim_limits == [1, 1]
 
 
 @pytest.mark.asyncio
@@ -336,6 +368,39 @@ async def test_permanent_delivery_failure_is_terminal() -> None:
 
     assert result.owner_delivery_status is DeliveryStatus.FAILED
     assert repository.jobs["contact-1:owner"].status is OutboxStatus.FAILED
+
+
+@pytest.mark.asyncio
+async def test_corrupted_outbox_job_is_persisted_as_terminal() -> None:
+    repository = FakeRepository()
+    broken_contact = Contact(
+        id="broken-contact",
+        name="Test User",
+        phone="+79991234567",
+        email="user@example.com",
+        comment="A sufficiently long project request.",
+        created_at=FixedClock().now(),
+        request_fingerprint="fingerprint",
+        status=ContactStatus.PROCESSING,
+    )
+    repository.contacts[broken_contact.id] = broken_contact
+    await repository.schedule_deliveries(broken_contact, (EmailKind.OWNER,), FixedClock().now())
+    processor = ProcessDeliveryJobs(
+        repository,
+        repository,
+        FakeEmailGateway(),
+        FixedClock(),
+        max_attempts=3,
+        base_backoff_seconds=5,
+        max_backoff_seconds=30,
+        lease_seconds=30,
+    )
+
+    processed = await processor.process_due(limit=1)
+
+    assert processed == 1
+    assert repository.jobs["broken-contact:owner"].status is OutboxStatus.FAILED
+    assert repository.jobs["broken-contact:owner"].error_code == "contact_unavailable"
 
 
 @pytest.mark.asyncio

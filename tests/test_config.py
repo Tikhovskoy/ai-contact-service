@@ -96,6 +96,15 @@ def test_settings_reject_retry_max_below_base() -> None:
         )
 
 
+def test_delivery_lease_must_exceed_provider_timeout() -> None:
+    with pytest.raises(ValidationError, match="email_delivery_lease_seconds"):
+        Settings(
+            email_timeout_seconds=10,
+            email_delivery_lease_seconds=14,
+            _env_file=None,
+        )
+
+
 @pytest.mark.parametrize(
     ("overrides", "message"),
     [

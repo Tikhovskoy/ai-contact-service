@@ -94,6 +94,7 @@ class DeliveryJob:
     status: OutboxStatus
     attempts: int
     next_attempt_at: datetime
+    claim_token: str
     locked_until: datetime | None = None
     error_code: str | None = None
 

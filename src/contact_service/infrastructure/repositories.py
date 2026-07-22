@@ -1,6 +1,8 @@
 """SQLAlchemy-реализация порта репозитория обращений."""
 
 from datetime import datetime, timedelta
+from typing import cast
+from uuid import uuid4
 
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -240,34 +242,84 @@ class SQLAlchemyDeliveryOutbox:
                     record.status = OutboxStatus.PROCESSING.value
                     record.attempts += 1
                     record.locked_until = now + timedelta(seconds=lease_seconds)
+                    record.claim_token = uuid4().hex
                     jobs.append(self._to_job(record))
                 return jobs
         except SQLAlchemyError as exc:
             raise PersistenceUnavailable from exc
 
-    async def save_result(self, job: DeliveryJob, contact: Contact) -> None:
-        contact_statement = (
-            select(ContactRecord)
-            .where(ContactRecord.id == contact.id)
-            .options(*SQLAlchemyContactRepository._aggregate_options())
-        )
+    async def save_result(self, job: DeliveryJob, receipt: DeliveryReceipt) -> bool:
         try:
             async with self._session_factory() as session, session.begin():
-                job_record = await session.get(DeliveryOutboxRecord, job.id)
+                job_record = await self._claimed_job(session, job)
+                if job_record is None:
+                    return False
+                contact_statement = (
+                    select(ContactRecord)
+                    .where(ContactRecord.id == job.contact_id)
+                    .options(*SQLAlchemyContactRepository._aggregate_options())
+                    .with_for_update()
+                )
                 contact_record = await session.scalar(contact_statement)
-                if job_record is None or contact_record is None:
-                    raise PersistenceUnavailable
-                job_record.status = job.status.value
-                job_record.attempts = job.attempts
-                job_record.next_attempt_at = job.next_attempt_at
-                job_record.locked_until = job.locked_until
-                job_record.error_code = job.error_code
-                contact_record.status = contact.status.value
-                SQLAlchemyContactRepository._sync_deliveries(contact_record, contact.deliveries)
-        except PersistenceUnavailable:
-            raise
+                if contact_record is None:
+                    job_record.status = OutboxStatus.FAILED.value
+                    job_record.locked_until = None
+                    job_record.claim_token = None
+                    job_record.error_code = "contact_unavailable"
+                    return True
+                self._sync_job(job_record, job)
+                SQLAlchemyContactRepository._sync_deliveries(
+                    contact_record, {receipt.kind: receipt}
+                )
+                sent_kinds = {
+                    EmailKind(item.kind)
+                    for item in contact_record.deliveries
+                    if item.status == DeliveryStatus.SENT.value
+                }
+                contact_record.status = (
+                    ContactStatus.ACCEPTED.value
+                    if sent_kinds == {EmailKind.OWNER, EmailKind.USER}
+                    else ContactStatus.PROCESSING.value
+                )
+                return True
         except SQLAlchemyError as exc:
             raise PersistenceUnavailable from exc
+
+    async def mark_terminal(self, job: DeliveryJob, error_code: str) -> bool:
+        try:
+            async with self._session_factory() as session, session.begin():
+                job_record = await self._claimed_job(session, job)
+                if job_record is None:
+                    return False
+                job_record.status = OutboxStatus.FAILED.value
+                job_record.locked_until = None
+                job_record.claim_token = None
+                job_record.error_code = error_code
+                return True
+        except SQLAlchemyError as exc:
+            raise PersistenceUnavailable from exc
+
+    @staticmethod
+    async def _claimed_job(session: AsyncSession, job: DeliveryJob) -> DeliveryOutboxRecord | None:
+        statement = (
+            select(DeliveryOutboxRecord)
+            .where(
+                DeliveryOutboxRecord.id == job.id,
+                DeliveryOutboxRecord.status == OutboxStatus.PROCESSING.value,
+                DeliveryOutboxRecord.claim_token == job.claim_token,
+            )
+            .with_for_update()
+        )
+        return cast(DeliveryOutboxRecord | None, await session.scalar(statement))
+
+    @staticmethod
+    def _sync_job(record: DeliveryOutboxRecord, job: DeliveryJob) -> None:
+        record.status = job.status.value
+        record.attempts = job.attempts
+        record.next_attempt_at = job.next_attempt_at
+        record.locked_until = job.locked_until
+        record.claim_token = None
+        record.error_code = job.error_code
 
     @staticmethod
     def _to_job(record: DeliveryOutboxRecord) -> DeliveryJob:
@@ -278,6 +330,7 @@ class SQLAlchemyDeliveryOutbox:
             status=OutboxStatus(record.status),
             attempts=record.attempts,
             next_attempt_at=record.next_attempt_at,
+            claim_token=record.claim_token or "",
             locked_until=record.locked_until,
             error_code=record.error_code,
         )
