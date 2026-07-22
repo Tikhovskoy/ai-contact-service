@@ -1,0 +1,24 @@
+{
+  "info": {
+    "name": "Сервис обратной связи",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [{"key": "baseUrl", "value": "http://localhost:8000"}],
+  "item": [
+    {
+      "name": "Отправить обращение",
+      "request": {
+        "method": "POST",
+        "header": [
+          {"key": "Content-Type", "value": "application/json"},
+          {"key": "Idempotency-Key", "value": "demo-request-0001"}
+        ],
+        "url": "{{baseUrl}}/api/contact",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"Анна Иванова\",\n  \"phone\": \"+79991234567\",\n  \"email\": \"anna@example.com\",\n  \"comment\": \"Нужна оценка разработки API.\"\n}"
+        }
+      }
+    }
+  ]
+}
