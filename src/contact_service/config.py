@@ -76,6 +76,8 @@ class Settings(BaseSettings):
                 raise ValueError("режим отладки должен быть отключён в production")
             if self.hmac_secret is None:
                 raise ValueError("hmac_secret обязателен в production")
+            if len(self.hmac_secret.get_secret_value()) < 32:
+                raise ValueError("hmac_secret должен содержать не менее 32 символов в production")
             if "*" in self.cors_origins or "*" in self.trusted_hosts:
                 raise ValueError("wildcard для origin и host запрещён в production")
             if not self.database_url.startswith("postgresql+asyncpg://"):

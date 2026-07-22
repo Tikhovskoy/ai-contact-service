@@ -28,12 +28,21 @@ def test_production_requires_hmac_secret() -> None:
         Settings(app_environment=AppEnvironment.PRODUCTION, _env_file=None)
 
 
+def test_production_rejects_short_hmac_secret() -> None:
+    with pytest.raises(ValidationError, match="не менее 32"):
+        Settings(
+            app_environment=AppEnvironment.PRODUCTION,
+            hmac_secret=SecretStr("short-secret"),
+            _env_file=None,
+        )
+
+
 def test_production_rejects_debug_mode() -> None:
     with pytest.raises(ValidationError, match="production"):
         Settings(
             app_environment=AppEnvironment.PRODUCTION,
             debug=True,
-            hmac_secret=SecretStr("not-a-real-secret"),
+            hmac_secret=SecretStr("test-secret-with-at-least-32-chars"),
             _env_file=None,
         )
 
@@ -63,7 +72,7 @@ def test_production_trusted_proxy_mode_requires_explicit_proxy_ips() -> None:
     with pytest.raises(ValidationError, match="trusted_proxy_ips"):
         Settings(
             app_environment=AppEnvironment.PRODUCTION,
-            hmac_secret=SecretStr("not-a-real-secret"),
+            hmac_secret=SecretStr("test-secret-with-at-least-32-chars"),
             database_url="postgresql+asyncpg://user:pass@db/service",
             redis_url="redis://redis:6379/0",
             trust_proxy_headers=True,

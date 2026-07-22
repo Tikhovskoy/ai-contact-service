@@ -88,7 +88,7 @@ background worker -> just-in-time claim with lease + fencing token
 | `CONTACT_APP_ENVIRONMENT` | `local` | нет | `local`, `test` или `production` |
 | `CONTACT_DATABASE_URL` | async SQLite URL | возможно | Production требует `postgresql+asyncpg` |
 | `CONTACT_REDIS_URL` | пусто | возможно | Обязателен в production; memory limiter — только local/test |
-| `CONTACT_HMAC_SECRET` | пусто | да | Защищает хэши IP/email/idempotency; обязателен в production |
+| `CONTACT_HMAC_SECRET` | пусто | да | Защищает хэши IP/email/idempotency; в production обязателен случайный секрет длиной не менее 32 символов |
 | `CONTACT_CORS_ORIGINS` | JSON-список localhost | нет | Явный allowlist; wildcard запрещён в production |
 | `CONTACT_TRUSTED_HOSTS` | JSON-список local hosts | нет | Wildcard запрещён в production |
 | `CONTACT_TRUST_PROXY_HEADERS` | `false` | нет | Требует явного `CONTACT_TRUSTED_PROXY_IPS` |
