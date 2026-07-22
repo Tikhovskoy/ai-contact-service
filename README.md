@@ -71,8 +71,8 @@ presentation (FastAPI schemas/routes/middleware)
 HTTP safety -> validation -> HMAC rate key -> SubmitContact -> DB create
   -> AI adapter/fallback -> DB transaction(contact + two outbox jobs)
   -> immediate outbox attempt -> 201/202 -> JSONL access event
-background worker -> claim with lease -> provider idempotency key
-  -> sent | bounded exponential retry | terminal failure
+background worker -> just-in-time claim with lease + fencing token
+  -> provider idempotency key -> sent | bounded exponential retry | terminal failure
 ```
 
 База данных — source of truth. Понятия provider SDK не проникают в domain/application.
@@ -127,10 +127,12 @@ markdown или schema-invalid output превращаются в `analysis.stat
 
 Владелец и пользователь получают разные text+HTML письма. Owner-письмо содержит экранированные
 данные и проверенный Reply-To. User-письмо не раскрывает owner address и AI metadata. Provider calls
-используют стабильный idempotency key. Outbox хранит число попыток, время следующей попытки, lease и
-terminal state. Retryable failure получает bounded exponential backoff, permanent provider `4xx` —
-`failed`. Упавший worker безопасно продолжает просроченный lease; повтор HTTP-запроса с тем же ключом
-также возобновляет due-этапы, не создавая второе обращение.
+используют стабильный idempotency key. Outbox хранит число попыток, время следующей попытки, lease,
+fencing token и terminal state. Worker захватывает задачу только непосредственно перед обработкой;
+устаревший владелец lease не может записать результат. Итоговый статус обращения пересчитывается
+под DB-блокировкой из обеих delivery-записей. Retryable failure получает bounded exponential
+backoff, permanent provider `4xx` — `failed`. Повтор HTTP-запроса с тем же ключом также возобновляет
+due-этапы, не создавая второе обращение.
 
 SQLite удобен локально, PostgreSQL обязателен для production. Схемой управляет Alembic. Redis
 выполняет атомарный fixed window через Lua. Ключ limiter — HMAC(IP,email), raw identifiers не
@@ -166,10 +168,11 @@ Invoke-RestMethod http://localhost:8000/api/health/ready
 docker compose down
 ```
 
-Multi-stage image запускается non-root пользователем, содержит locked runtime dependencies и
-применяет Alembic migrations до запуска процесса. Compose предоставляет API, outbox worker,
-PostgreSQL и Redis с healthchecks и persistent DB volume. Профиль `mail-debug` поднимает Mailpit
-для ручной проверки; production-доставка использует HTTPS-адаптер Resend.
+Multi-stage image запускается non-root пользователем и содержит locked runtime dependencies.
+Одноразовый Compose-сервис `migrate` применяет Alembic до запуска API и worker, исключая гонку DDL.
+Compose также предоставляет PostgreSQL и Redis с healthchecks и persistent DB volume. Профиль
+`mail-debug` поднимает Mailpit для ручной проверки; production-доставка использует HTTPS-адаптер
+Resend.
 
 ### Демонстрация полного цикла
 
@@ -179,9 +182,11 @@ PostgreSQL и Redis с healthchecks и persistent DB volume. Профиль `mai
 ```powershell
 Copy-Item .env.demo.example .env.demo
 # заполнить .env.demo локальными значениями
-.\scripts\smoke_demo.ps1
+$recipient = Read-Host "Реальный email получателя"
+.\scripts\smoke_demo.ps1 -Recipient $recipient
 ```
 
+Параметр `Recipient` обязателен и должен содержать реальный адрес; домены `example.*` отклоняются.
 Скрипт применяет `compose.demo.yaml`, включает обоих провайдеров и проверяет ответ
 `ai.status=completed`, `delivery.status=sent`. По умолчанию он удаляет тестовый стек и том в
 `finally`; ключ `-KeepRunning` оставляет окружение для ручной проверки двух записей в Resend.

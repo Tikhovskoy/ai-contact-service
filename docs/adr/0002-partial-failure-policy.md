@@ -9,8 +9,10 @@
 При критическом сбое базы данных возвращать `503` до побочных эффектов AI и email. AI-анализ всегда
 выполняется по принципу best effort. Задачи писем владельцу и пользователю создаются независимо в
 той же транзакции, что и состояние обращения. API делает немедленную попытку, отдельный worker
-обрабатывает durable outbox с lease, bounded exponential backoff, max attempts и стабильным
-provider idempotency key. Успешная отправка обоих писем даёт `201`, запланированный retry — `202`,
+обрабатывает durable outbox с just-in-time claim, lease, fencing token, bounded exponential backoff,
+max attempts и стабильным provider idempotency key. Результат сохраняется только владельцем
+актуального token, а статус обращения вычисляется под блокировкой из delivery-строк. Успешная
+отправка обоих писем даёт `201`, запланированный retry — `202`,
 permanent failure публикуется как `failed` без обещания повтора.
 
 ## Последствия
