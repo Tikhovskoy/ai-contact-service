@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Оставьте заявку на разработку — сервис сохранит обращение, проанализирует задачу и отправит подтверждение.">
+    <meta name="theme-color" content="#14213d">
+    <title>Контакт — обсудим вашу задачу</title>
+    <link rel="stylesheet" href="/assets/styles.css">
+    <script src="/assets/app.js" defer></script>
+  </head>
+  <body>
+    <div class="page-shell">
+      <header class="site-header" aria-label="Основная навигация">
+        <a class="brand" href="/" aria-label="Контакт — главная">
+          <span class="brand-mark" aria-hidden="true">К</span>
+          <span>Контакт</span>
+        </a>
+        <nav class="header-links" aria-label="Служебные ссылки">
+          <a href="#process">Как это работает</a>
+          <a href="/docs">API</a>
+          <span class="service-state" id="service-state">
+            <span class="state-dot" aria-hidden="true"></span>
+            <span>Проверяем сервис</span>
+          </span>
+        </nav>
+      </header>
+
+      <main>
+        <section class="hero" aria-labelledby="hero-title">
+          <div class="hero-copy">
+            <p class="eyebrow"><span aria-hidden="true"></span> Умная форма обратной связи</p>
+            <h1 id="hero-title">Расскажите о задаче.<br><em>Остальное — на нас.</em></h1>
+            <p class="hero-lead">
+              Опишите проект, идею или вопрос. Обращение сохранится сразу, AI поможет определить
+              контекст, а подтверждение придёт на вашу почту.
+            </p>
+
+            <div class="benefits" id="process" aria-label="Этапы обработки">
+              <article class="benefit-card">
+                <span class="benefit-number">01</span>
+                <div>
+                  <h2>Надёжно сохраняем</h2>
+                  <p>Заявка не потеряется при временном сбое внешнего сервиса.</p>
+                </div>
+              </article>
+              <article class="benefit-card">
+                <span class="benefit-number">02</span>
+                <div>
+                  <h2>Анализируем с AI</h2>
+                  <p>Определяем тему и приоритет, не передавая лишние данные.</p>
+                </div>
+              </article>
+              <article class="benefit-card">
+                <span class="benefit-number">03</span>
+                <div>
+                  <h2>Подтверждаем приём</h2>
+                  <p>Отправляем отдельное письмо и показываем честный статус обработки.</p>
+                </div>
+              </article>
+            </div>
+
+            <div class="privacy-note">
+              <span class="privacy-icon" aria-hidden="true">✓</span>
+              <p><strong>Без спама.</strong> Контакты используются только для ответа на обращение.</p>
+            </div>
+          </div>
+
+          <div class="form-column">
+            <section class="form-card" aria-labelledby="form-title">
+              <div class="form-heading">
+                <div>
+                  <p class="form-kicker">Новая заявка</p>
+                  <h2 id="form-title">Давайте знакомиться</h2>
+                </div>
+                <span class="form-time">≈ 2 минуты</span>
+              </div>
+
+              <form id="contact-form" novalidate>
+                <div class="field-grid">
+                  <div class="field-group">
+                    <label for="name">Ваше имя</label>
+                    <input id="name" name="name" type="text" autocomplete="name" minlength="2" maxlength="100" placeholder="Анна Иванова" required>
+                    <span class="field-error" id="name-error" aria-live="polite"></span>
+                  </div>
+                  <div class="field-group">
+                    <label for="phone">Телефон</label>
+                    <input id="phone" name="phone" type="tel" autocomplete="tel" maxlength="32" placeholder="+7 999 123-45-67" required>
+                    <span class="field-error" id="phone-error" aria-live="polite"></span>
+                  </div>
+                </div>
+
+                <div class="field-group">
+                  <label for="email">Email для ответа</label>
+                  <input id="email" name="email" type="email" autocomplete="email" maxlength="254" placeholder="you@company.ru" required>
+                  <span class="field-error" id="email-error" aria-live="polite"></span>
+                </div>
+
+                <div class="field-group">
+                  <div class="label-row">
+                    <label for="comment">О задаче</label>
+                    <span id="comment-counter">0 / 4000</span>
+                  </div>
+                  <textarea id="comment" name="comment" minlength="10" maxlength="4000" rows="6" placeholder="Что хотите создать или улучшить? Опишите задачу, сроки и важные детали." required></textarea>
+                  <span class="field-error" id="comment-error" aria-live="polite"></span>
+                </div>
+
+                <div class="form-alert" id="form-alert" role="alert" tabindex="-1" hidden></div>
+
+                <button class="submit-button" id="submit-button" type="submit">
+                  <span class="button-label">Отправить заявку</span>
+                  <span class="button-arrow" aria-hidden="true">→</span>
+                  <span class="button-spinner" aria-hidden="true"></span>
+                </button>
+                <p class="form-consent">Нажимая кнопку, вы соглашаетесь на обработку данных для ответа на заявку.</p>
+              </form>
+
+              <section class="result-panel" id="result-panel" aria-live="polite" tabindex="-1" hidden>
+                <div class="result-icon" id="result-icon" aria-hidden="true">✓</div>
+                <p class="result-kicker" id="result-kicker">Заявка принята</p>
+                <h2 id="result-title">Спасибо! Мы получили сообщение.</h2>
+                <p class="result-message" id="result-message"></p>
+                <dl class="result-details">
+                  <div>
+                    <dt>AI-анализ</dt>
+                    <dd id="result-ai"></dd>
+                  </div>
+                  <div>
+                    <dt>Доставка</dt>
+                    <dd id="result-delivery"></dd>
+                  </div>
+                </dl>
+                <div class="request-reference">
+                  <span>Номер обращения</span>
+                  <button id="copy-reference" type="button" title="Скопировать номер">
+                    <code id="result-id"></code>
+                    <span aria-hidden="true">Копировать</span>
+                  </button>
+                </div>
+                <button class="secondary-button" id="new-request" type="button">Отправить ещё одно</button>
+              </section>
+            </section>
+
+            <p class="response-promise"><span aria-hidden="true">↳</span> Обычно отвечаем в течение рабочего дня</p>
+          </div>
+        </section>
+      </main>
+
+      <footer class="site-footer">
+        <p>© 2026 Контакт</p>
+        <div>
+          <a href="/api/health/live">Статус сервиса</a>
+          <a href="/docs">Документация API</a>
+        </div>
+      </footer>
+    </div>
+  </body>
+</html>

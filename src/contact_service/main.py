@@ -24,6 +24,7 @@ from contact_service.infrastructure.repositories import (
 )
 from contact_service.infrastructure.system import SystemClock, UUIDGenerator
 from contact_service.presentation.errors import install_exception_handlers
+from contact_service.presentation.frontend import install_frontend
 from contact_service.presentation.middleware import (
     BodyLimitMiddleware,
     RequestContextMiddleware,
@@ -134,6 +135,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.metrics = Metrics()
     install_exception_handlers(app)
+    install_frontend(app)
     app.include_router(router)
     app.add_middleware(
         TrustedHostMiddleware,

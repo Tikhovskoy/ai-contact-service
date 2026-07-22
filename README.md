@@ -16,8 +16,11 @@ uv run alembic upgrade head
 uv run uvicorn contact_service.main:create_app --factory --host 0.0.0.0 --port 8000
 ```
 
-Swagger доступен по адресу `http://localhost:8000/docs`, readiness — по адресу
-`http://localhost:8000/api/health/ready`. AI и email по умолчанию отключены: локально обращение
+Пользовательский интерфейс доступен по адресу `http://localhost:8000/`, Swagger — по адресу
+`http://localhost:8000/docs`, readiness — по адресу `http://localhost:8000/api/health/ready`.
+Форма проверяет данные в браузере, показывает фактический статус обработки и использует уникальный
+idempotency key, поэтому безопасный повтор запроса не создаёт дубликат. AI и email по умолчанию
+отключены: локально обращение
 надёжно сохраняется, а API честно возвращает `partial` и `delivery.status=failed`, не обещая
 невозможную доставку. Полный цикл с реальными провайдерами описан ниже.
 
@@ -35,6 +38,7 @@ curl -i http://localhost:8000/api/contact \
 
 | Метод | Путь | Назначение |
 |---|---|---|
+| `GET` | `/` | Адаптивная пользовательская форма обратной связи |
 | `POST` | `/api/contact` | Проверить, сохранить, проанализировать обращение и запустить две email-доставки |
 | `GET` | `/api/health/live` | Liveness процесса и event loop |
 | `GET` | `/api/health/ready` | Readiness: БД критична всегда, Redis — в production |
@@ -59,7 +63,7 @@ curl -i http://localhost:8000/api/contact \
 Проект — модульный монолит с dependency inversion только на реальных внешних границах:
 
 ```text
-presentation (FastAPI schemas/routes/middleware)
+presentation (FastAPI schemas/routes/middleware + статический web-интерфейс)
         -> application (политика SubmitContact)
         -> domain (сущности, ошибки, порты)
         <- infrastructure (SQLAlchemy, OpenAI-compatible HTTP, Resend, Redis, logging)
