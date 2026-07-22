@@ -5,6 +5,8 @@ from typing import cast
 from uuid import uuid4
 
 from sqlalchemy import or_, select
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
@@ -110,23 +112,37 @@ class SQLAlchemyContactRepository:
                     raise PersistenceUnavailable
                 record.status = contact.status.value
                 self._sync_analysis(record, contact.analysis)
-                existing_statement = select(DeliveryOutboxRecord.kind).where(
-                    DeliveryOutboxRecord.contact_id == contact.id
-                )
-                existing_kinds = set((await session.scalars(existing_statement)).all())
-                for kind in kinds:
-                    if kind.value in existing_kinds:
-                        continue
-                    session.add(
-                        DeliveryOutboxRecord(
-                            id=f"{contact.id}:{kind.value}",
-                            contact_id=contact.id,
-                            kind=kind.value,
-                            status=OutboxStatus.PENDING.value,
-                            attempts=0,
-                            next_attempt_at=now,
+                rows = [
+                    {
+                        "id": f"{contact.id}:{kind.value}",
+                        "contact_id": contact.id,
+                        "kind": kind.value,
+                        "status": OutboxStatus.PENDING.value,
+                        "attempts": 0,
+                        "next_attempt_at": now,
+                    }
+                    for kind in kinds
+                ]
+                if rows:
+                    dialect_name = session.get_bind().dialect.name
+                    if dialect_name == "postgresql":
+                        insert_statement = postgresql_insert(DeliveryOutboxRecord).values(rows)
+                        await session.execute(
+                            insert_statement.on_conflict_do_nothing(
+                                index_elements=["contact_id", "kind"]
+                            )
                         )
-                    )
+                    elif dialect_name == "sqlite":
+                        sqlite_statement = sqlite_insert(DeliveryOutboxRecord).values(rows)
+                        await session.execute(
+                            sqlite_statement.on_conflict_do_nothing(
+                                index_elements=["contact_id", "kind"]
+                            )
+                        )
+                    else:
+                        raise PersistenceUnavailable(
+                            f"Unsupported database dialect: {dialect_name}"
+                        )
         except PersistenceUnavailable:
             raise
         except SQLAlchemyError as exc:

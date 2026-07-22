@@ -112,6 +112,24 @@ async def test_outbox_schedules_claims_and_atomically_saves_delivery(
 
 
 @pytest.mark.asyncio
+async def test_outbox_scheduling_is_idempotent(engine: AsyncEngine) -> None:
+    session_factory = create_session_factory(engine)
+    repository = SQLAlchemyContactRepository(session_factory)
+    outbox = SQLAlchemyDeliveryOutbox(session_factory)
+    value = contact()
+    await repository.create(value, None)
+    value.start_processing()
+    value.attach_analysis(AIAnalysis(status=AnalysisStatus.UNAVAILABLE, reason_code="test"))
+    now = datetime(2026, 7, 22, tzinfo=UTC)
+
+    await repository.schedule_deliveries(value, (EmailKind.OWNER, EmailKind.USER), now)
+    await repository.schedule_deliveries(value, (EmailKind.OWNER, EmailKind.USER), now)
+
+    jobs = await outbox.claim_due(now, limit=10, lease_seconds=30)
+    assert {job.kind for job in jobs} == {EmailKind.OWNER, EmailKind.USER}
+
+
+@pytest.mark.asyncio
 async def test_outbox_does_not_claim_future_retry(engine: AsyncEngine) -> None:
     session_factory = create_session_factory(engine)
     repository = SQLAlchemyContactRepository(session_factory)

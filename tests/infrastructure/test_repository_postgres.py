@@ -31,6 +31,46 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.mark.asyncio
+async def test_concurrent_scheduling_creates_each_outbox_job_once() -> None:
+    assert POSTGRES_URL is not None
+    engine = create_engine(POSTGRES_URL)
+    session_factory = create_session_factory(engine)
+    contacts = SQLAlchemyContactRepository(session_factory)
+    outbox = SQLAlchemyDeliveryOutbox(session_factory)
+    contact_id = f"scheduling-{uuid4().hex}"
+    value = Contact(
+        id=contact_id,
+        name="Scheduling Test",
+        phone="+79991234567",
+        email="scheduling@example.com",
+        comment="A sufficiently long concurrent scheduling request.",
+        created_at=datetime.now(UTC),
+        request_fingerprint=uuid4().hex,
+    )
+    try:
+        await contacts.create(value, None)
+        value.start_processing()
+        value.attach_analysis(AIAnalysis(status=AnalysisStatus.UNAVAILABLE, reason_code="test"))
+        await contacts.save(value)
+        now = datetime.now(UTC)
+
+        await asyncio.gather(
+            contacts.schedule_deliveries(value, (EmailKind.OWNER, EmailKind.USER), now),
+            contacts.schedule_deliveries(value, (EmailKind.OWNER, EmailKind.USER), now),
+        )
+
+        jobs = await outbox.claim_due(now, limit=10, lease_seconds=30)
+        assert {job.kind for job in jobs} == {EmailKind.OWNER, EmailKind.USER}
+    finally:
+        async with engine.begin() as connection:
+            await connection.execute(
+                text("DELETE FROM contacts WHERE id = :contact_id"),
+                {"contact_id": contact_id},
+            )
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_concurrent_workers_cannot_downgrade_accepted_contact() -> None:
     assert POSTGRES_URL is not None
     engine = create_engine(POSTGRES_URL)
