@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+!.env.demo.example
 
 # Python tooling and build output
 __pycache__/
@@ -28,4 +29,5 @@ logs/
 /docs/AUTONOMOUS_EXECUTION_PLAN.md
 /docs/MASTER_GOAL_PROMPT.md
 /TECHNICAL_RESEARCH.md
+/CODE_REVIEW_REPORT.md
 /tmp/pdfs/

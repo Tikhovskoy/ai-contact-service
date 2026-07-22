@@ -8,7 +8,10 @@ __pycache__
 .ruff_cache
 logs
 tmp
-.env
+.env*
+AGENTS.md
+CODE_REVIEW_REPORT.md
+.agents
 contact_service.db
 tests
 docs/AUTONOMOUS_PROGRESS.md
