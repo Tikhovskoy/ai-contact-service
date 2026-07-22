@@ -76,8 +76,6 @@ background worker -> just-in-time claim with lease + fencing token
 ```
 
 База данных — source of truth. Понятия provider SDK не проникают в domain/application.
-Подробности: [ADR 0001](docs/adr/0001-modular-monolith.md) и
-[ADR 0002](docs/adr/0002-partial-failure-policy.md).
 
 ## Конфигурация
 
