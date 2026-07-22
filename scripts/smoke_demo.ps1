@@ -2,6 +2,8 @@ param(
     [string]$ComposeEnvFile = ".env.demo",
     [Parameter(Mandatory = $true)]
     [string]$Recipient,
+    [ValidateRange(5, 600)]
+    [int]$TimeoutSeconds = 60,
     [switch]$KeepRunning
 )
 
@@ -35,30 +37,45 @@ try {
         comment = "Please verify the full contact delivery cycle."
     } | ConvertTo-Json -Compress
 
-    $response = $null
-    for ($attempt = 1; $attempt -le 30; $attempt++) {
-        $response = Invoke-RestMethod `
-            -Method Post `
-            -Uri "http://localhost:8000/api/contact" `
-            -Headers @{"Idempotency-Key" = "full-cycle-demo-0001"} `
-            -ContentType "application/json" `
-            -Body $payload
-        if ($response.data.delivery.status -eq "sent") { break }
+    $idempotencyKey = "full-cycle-demo-$([guid]::NewGuid().ToString('N'))"
+    $response = Invoke-RestMethod `
+        -Method Post `
+        -Uri "http://localhost:8000/api/contact" `
+        -Headers @{"Idempotency-Key" = $idempotencyKey} `
+        -ContentType "application/json" `
+        -Body $payload
+    $contactId = ([guid]$response.data.id).ToString()
+
+    $deliveryState = $null
+    for ($elapsed = 0; $elapsed -lt $TimeoutSeconds; $elapsed++) {
+        $query = @"
+SELECT c.status || '|' || COALESCE(a.status, 'missing') || '|' ||
+       COUNT(*) FILTER (WHERE d.status = 'sent')
+FROM contacts AS c
+LEFT JOIN ai_analyses AS a ON a.contact_id = c.id
+LEFT JOIN email_deliveries AS d ON d.contact_id = c.id
+WHERE c.id = '$contactId'
+GROUP BY c.status, a.status;
+"@
+        $queryResult = docker @composeArgs exec -T postgres `
+            psql -U contact -d contact -v ON_ERROR_STOP=1 -tA -c $query
+        if ($LASTEXITCODE -ne 0) {
+            throw "Could not read demo state from PostgreSQL."
+        }
+        $deliveryState = ($queryResult | Select-Object -Last 1).Trim()
+        if ($deliveryState -eq "accepted|completed|2") { break }
         Start-Sleep -Seconds 1
     }
 
-    if ($response.data.ai.status -ne "completed") {
-        throw "AI analysis did not complete: $($response.data.ai.status)"
-    }
-    if ($response.data.delivery.status -ne "sent") {
-        throw "The provider did not confirm both emails: $($response.data.delivery.status)"
+    if ($deliveryState -ne "accepted|completed|2") {
+        throw "The full delivery cycle did not complete in $TimeoutSeconds seconds: $deliveryState"
     }
 
     [pscustomobject]@{
-        id = $response.data.id
-        status = $response.data.status
-        ai = $response.data.ai.status
-        delivery = $response.data.delivery.status
+        id = $contactId
+        status = "accepted"
+        ai = "completed"
+        delivery = "sent"
     }
 }
 finally {

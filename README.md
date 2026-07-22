@@ -187,8 +187,10 @@ $recipient = Read-Host "Реальный email получателя"
 ```
 
 Параметр `Recipient` обязателен и должен содержать реальный адрес; домены `example.*` отклоняются.
-Скрипт применяет `compose.demo.yaml`, включает обоих провайдеров и проверяет ответ
-`ai.status=completed`, `delivery.status=sent`. По умолчанию он удаляет тестовый стек и том в
+Скрипт применяет `compose.demo.yaml`, включает обоих провайдеров, выполняет один POST с новым
+`Idempotency-Key` и ожидает в PostgreSQL состояния `ai.status=completed`, двух доставок `sent`.
+Период ожидания задаётся через `-TimeoutSeconds` (60 секунд по умолчанию), поэтому polling не
+расходует API rate limit. По умолчанию скрипт удаляет тестовый стек и том в
 `finally`; ключ `-KeepRunning` оставляет окружение для ручной проверки двух записей в Resend.
 
 Публичный deploy URL не заявляется без реального remote smoke. Проверенный local Compose является
