@@ -1,0 +1,17 @@
+.git
+.github
+.venv
+.uv-cache
+__pycache__
+.pytest_cache
+.mypy_cache
+.ruff_cache
+logs
+tmp
+.env
+contact_service.db
+tests
+docs/AUTONOMOUS_PROGRESS.md
+docs/AUTONOMOUS_EXECUTION_PLAN.md
+docs/MASTER_GOAL_PROMPT.md
+TECHNICAL_RESEARCH.md

@@ -1,0 +1,64 @@
+services:
+  api:
+    build: .
+    environment:
+      CONTACT_APP_ENVIRONMENT: production
+      CONTACT_DATABASE_URL: postgresql+asyncpg://contact:contact@postgres:5432/contact
+      CONTACT_REDIS_URL: redis://redis:6379/0
+      CONTACT_HMAC_SECRET: local-compose-only-change-in-production
+      CONTACT_TRUSTED_HOSTS: '["localhost","127.0.0.1","api"]'
+      CONTACT_CORS_ORIGINS: '["http://localhost:3000"]'
+      CONTACT_AI_ENABLED: "false"
+      CONTACT_EMAIL_ENABLED: "false"
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health/ready')",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: contact
+      POSTGRES_USER: contact
+      POSTGRES_PASSWORD: contact
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U contact -d contact"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:8-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  mailpit:
+    image: axllent/mailpit:v1.27
+    profiles: ["mail-debug"]
+    ports:
+      - "8025:8025"
+      - "1025:1025"
+
+volumes:
+  postgres-data:
