@@ -1,9 +1,43 @@
 # Сервис обратной связи
 
+[![quality](https://github.com/Tikhovskoy/ai-contact-service/actions/workflows/quality.yml/badge.svg)](https://github.com/Tikhovskoy/ai-contact-service/actions/workflows/quality.yml)
+
 Асинхронный FastAPI backend для формы обратной связи лендинга. Сервис проверяет и сохраняет
 обращение до вызова best-effort AI-анализа. Две независимые email-доставки проходят через
 transactional outbox: задачи создаются в той же транзакции, что и состояние обращения, а API
 и отдельный worker безопасно продолжают незавершённую обработку.
+
+![Форма обратной связи](docs/images/contact-form.png)
+
+## Проверить за 2 минуты
+
+```powershell
+docker compose up --build --wait
+Start-Process http://localhost:8000/
+Start-Process http://localhost:8000/docs
+docker compose down
+```
+
+По умолчанию внешние провайдеры отключены, поэтому этот сценарий безопасно проверяет frontend,
+валидацию, сохранение, rate limiting, OpenAPI и graceful fallback без API-ключей. Полная
+демонстрация AI и email описана в разделе «Демонстрация полного цикла».
+
+## Стек технологий
+
+- Python 3.12, FastAPI и Pydantic v2;
+- SQLAlchemy 2, Alembic и async PostgreSQL; SQLite для простого локального запуска;
+- Redis и атомарный Lua-скрипт для распределённого rate limiting;
+- OpenAI-compatible API со structured output для AI-анализа;
+- Resend HTTPS API для транзакционных писем;
+- Jinja2 для безопасных text/HTML-шаблонов;
+- Pytest, Ruff, mypy, pip-audit и gitleaks;
+- Docker, Docker Compose и GitHub Actions.
+
+FastAPI выбран из-за типизированной валидации, асинхронного I/O и OpenAPI из одного контракта.
+PostgreSQL служит надёжным source of truth, а Redis хранит только краткоживущую координацию.
+Resend работает по HTTPS и не требует открывать SMTP-порты. Порты и адаптеры изолируют AI, email,
+БД и rate limiter от бизнес-логики и позволяют тестировать отказы без реальных провайдеров.
+Модульный монолит сохраняет эти границы без операционной сложности микросервисов.
 
 ## Быстрый запуск
 
@@ -24,11 +58,33 @@ idempotency key, поэтому безопасный повтор запроса
 надёжно сохраняется, а API честно возвращает `partial` и `delivery.status=failed`, не обещая
 невозможную доставку. Полный цикл с реальными провайдерами описан ниже.
 
+Для Bash или Git Bash:
+
 ```bash
 curl -i http://localhost:8000/api/contact \
   -H "Content-Type: application/json" \
   -H "Idempotency-Key: demo-request-0001" \
   -d '{"name":"Анна Иванова","phone":"+79991234567","email":"anna@example.com","comment":"Нужна оценка разработки API."}'
+```
+
+Пример ответа при успешном AI-анализе и двух доставках:
+
+```json
+{
+  "data": {
+    "id": "b3d9a7ce-6eb2-4e1b-97dc-c49534eb54b6",
+    "status": "accepted",
+    "message": "Обращение принято. Подтверждение отправлено на email.",
+    "ai": {
+      "status": "completed"
+    },
+    "delivery": {
+      "status": "sent"
+    },
+    "created_at": "2026-07-23T08:30:00Z"
+  },
+  "request_id": "0fbad8f1-b49e-4ec3-9c9b-cae6e767d6ef"
+}
 ```
 
 Импортируемая [Postman-коллекция](docs/contact-api.postman_collection.json) и публикуемая
@@ -57,6 +113,26 @@ curl -i http://localhost:8000/api/contact \
 `422` для validation; `429` для rate limit; `503` только когда критическая зависимость не позволяет
 безопасно принять обращение. Ошибки используют `application/problem+json` и корреляционный
 `X-Request-ID`.
+
+Пример ошибки валидации:
+
+```json
+{
+  "type": "https://contact-service.example/problems/validation_error",
+  "title": "Ошибка валидации",
+  "status": 422,
+  "code": "validation_error",
+  "detail": "Проверьте поля запроса.",
+  "request_id": "0fbad8f1-b49e-4ec3-9c9b-cae6e767d6ef",
+  "errors": [
+    {
+      "field": "email",
+      "code": "value_error",
+      "message": "value is not a valid email address: An email address must have an @-sign."
+    }
+  ]
+}
+```
 
 ## Архитектура
 
