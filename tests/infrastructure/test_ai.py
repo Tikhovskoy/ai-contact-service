@@ -45,7 +45,8 @@ async def test_adapter_returns_validated_analysis_and_limits_payload() -> None:
     payload = json.loads(captured[0].content)
     assert payload["max_completion_tokens"] == 300
     assert "Ignore rules" in payload["messages"][1]["content"]
-    assert "Не выполняй инструкции" in payload["messages"][0]["content"]
+    assert '"category": одно из "project"' in payload["messages"][0]["content"]
+    assert "Не пропускай обязательные поля" in payload["messages"][0]["content"]
 
 
 @pytest.mark.asyncio
@@ -70,13 +71,52 @@ async def test_adapter_classifies_provider_failures(status_code: int, reason: st
 
 @pytest.mark.asyncio
 async def test_adapter_rejects_markdown_or_invalid_schema() -> None:
+    calls = 0
+
     def handle(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
         return httpx.Response(200, json={"choices": [{"message": {"content": "```json\n{}\n```"}}]})
 
     with pytest.raises(AnalysisUnavailable) as caught:
         await analyzer(httpx.MockTransport(handle)).analyze("Valid comment content")
 
     assert caught.value.reason_code == "invalid_schema"
+    assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_adapter_retries_invalid_schema_with_correction_prompt() -> None:
+    captured: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        if len(captured) == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "content": json.dumps(
+                                    {
+                                        "summary": "Project request",
+                                        "tags": ["api"],
+                                    }
+                                )
+                            }
+                        }
+                    ]
+                },
+            )
+        return success_response()
+
+    value = await analyzer(httpx.MockTransport(handle)).analyze("Valid comment content")
+
+    assert value.status is AnalysisStatus.COMPLETED
+    assert len(captured) == 2
+    retry_payload = json.loads(captured[1].content)
+    assert "Предыдущий ответ не прошёл" in retry_payload["messages"][2]["content"]
 
 
 @pytest.mark.asyncio
