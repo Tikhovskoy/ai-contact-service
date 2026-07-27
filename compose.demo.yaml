@@ -1,6 +1,9 @@
 x-demo-environment: &demo-environment
   CONTACT_AI_ENABLED: "true"
   CONTACT_AI_API_KEY: ${CONTACT_AI_API_KEY:?Укажите CONTACT_AI_API_KEY в .env.demo}
+  CONTACT_AI_BASE_URL: ${CONTACT_AI_BASE_URL:-https://api.openai.com/v1}
+  CONTACT_AI_MODEL: ${CONTACT_AI_MODEL:-gpt-4.1-mini}
+  CONTACT_AI_TIMEOUT_SECONDS: ${CONTACT_AI_TIMEOUT_SECONDS:-5}
   CONTACT_EMAIL_ENABLED: "true"
   CONTACT_EMAIL_API_KEY: ${CONTACT_EMAIL_API_KEY:?Укажите CONTACT_EMAIL_API_KEY в .env.demo}
   CONTACT_EMAIL_FROM: ${CONTACT_EMAIL_FROM:?Укажите подтверждённого отправителя}

@@ -8,24 +8,59 @@ from jinja2 import DictLoader, Environment, select_autoescape
 
 from contact_service.domain.models import (
     AIAnalysis,
+    AnalysisStatus,
     Contact,
+    ContactCategory,
     DeliveryReceipt,
     DeliveryStatus,
     EmailDeliveryError,
     EmailKind,
+    Sentiment,
+    Urgency,
 )
+
+CATEGORY_LABELS = {
+    ContactCategory.PROJECT: "Проект",
+    ContactCategory.JOB: "Работа или вакансия",
+    ContactCategory.SUPPORT: "Поддержка",
+    ContactCategory.SPAM: "Спам",
+    ContactCategory.OTHER: "Другое",
+}
+URGENCY_LABELS = {
+    Urgency.LOW: "Низкая",
+    Urgency.NORMAL: "Обычная",
+    Urgency.HIGH: "Высокая",
+}
+SENTIMENT_LABELS = {
+    Sentiment.NEGATIVE: "Негативная",
+    Sentiment.NEUTRAL: "Нейтральная",
+    Sentiment.POSITIVE: "Позитивная",
+}
 
 TEMPLATES = {
     "owner.txt": (
         "Новое обращение {{ contact.id }}\nИмя: {{ contact.name }}\n"
         "Телефон: {{ contact.phone }}\nEmail: {{ contact.email }}\n"
-        "Комментарий: {{ contact.comment }}\nСтатус AI: {{ analysis.status.value }}\n"
+        "Комментарий: {{ contact.comment }}\n\nAI-анализ\n"
+        "Статус: {{ analysis.status }}\n"
+        "Категория: {{ analysis.category }}\n"
+        "Срочность: {{ analysis.urgency }}\n"
+        "Тональность: {{ analysis.sentiment }}\n"
+        "Что нужно сделать: {{ analysis.summary }}\n"
+        "Теги: {{ analysis.tags }}\n"
     ),
     "owner.html": (
         "<h1>Новое обращение</h1><p>ID: {{ contact.id }}</p>"
         "<p>Имя: {{ contact.name }}</p><p>Телефон: {{ contact.phone }}</p>"
         "<p>Email: {{ contact.email }}</p><p>Комментарий: {{ contact.comment }}</p>"
-        "<p>Статус AI: {{ analysis.status.value }}</p>"
+        "<h2>AI-анализ</h2><dl>"
+        "<dt>Статус</dt><dd>{{ analysis.status }}</dd>"
+        "<dt>Категория</dt><dd>{{ analysis.category }}</dd>"
+        "<dt>Срочность</dt><dd>{{ analysis.urgency }}</dd>"
+        "<dt>Тональность</dt><dd>{{ analysis.sentiment }}</dd>"
+        "<dt>Что нужно сделать</dt><dd>{{ analysis.summary }}</dd>"
+        "<dt>Теги</dt><dd>{{ analysis.tags }}</dd>"
+        "</dl>"
     ),
     "user.txt": ("Мы получили ваше обращение ({{ contact.id }}). Скоро ответим.\n"),
     "user.html": ("<p>Мы получили ваше обращение ({{ contact.id }}).</p><p>Скоро ответим.</p>"),
@@ -39,6 +74,42 @@ class RenderedEmail:
     html: str
 
 
+@dataclass(frozen=True, slots=True)
+class AnalysisEmailView:
+    status: str
+    category: str
+    urgency: str
+    sentiment: str
+    summary: str
+    tags: str
+
+    @classmethod
+    def from_analysis(cls, analysis: AIAnalysis) -> "AnalysisEmailView":
+        if analysis.status is AnalysisStatus.UNAVAILABLE:
+            return cls(
+                status="Временно недоступен",
+                category="Не определена",
+                urgency="Не определена",
+                sentiment="Не определена",
+                summary="AI-анализ не выполнен",
+                tags="Нет",
+            )
+        category = analysis.category
+        urgency = analysis.urgency
+        sentiment = analysis.sentiment
+        summary = analysis.summary
+        if category is None or urgency is None or sentiment is None or summary is None:
+            raise ValueError("завершённый AI-анализ содержит неполные данные")
+        return cls(
+            status="Завершён",
+            category=CATEGORY_LABELS[category],
+            urgency=URGENCY_LABELS[urgency],
+            sentiment=SENTIMENT_LABELS[sentiment],
+            summary=summary,
+            tags=", ".join(analysis.tags) or "Нет",
+        )
+
+
 class EmailRenderer:
     def __init__(self) -> None:
         self._environment = Environment(
@@ -47,7 +118,10 @@ class EmailRenderer:
         )
 
     def owner(self, contact: Contact, analysis: AIAnalysis) -> RenderedEmail:
-        context = {"contact": contact, "analysis": analysis}
+        context = {
+            "contact": contact,
+            "analysis": AnalysisEmailView.from_analysis(analysis),
+        }
         return RenderedEmail(
             subject=f"Новое обращение [{contact.id}]",
             text=self._environment.get_template("owner.txt").render(context),

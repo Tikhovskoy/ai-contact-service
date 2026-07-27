@@ -8,8 +8,11 @@ from contact_service.domain.models import (
     AIAnalysis,
     AnalysisStatus,
     Contact,
+    ContactCategory,
     DeliveryStatus,
     EmailDeliveryError,
+    Sentiment,
+    Urgency,
 )
 from contact_service.infrastructure.email import EmailRenderer, ResendEmailGateway
 
@@ -37,6 +40,17 @@ def gateway(handler: httpx.MockTransport) -> ResendEmailGateway:
     )
 
 
+def completed_analysis() -> AIAnalysis:
+    return AIAnalysis(
+        status=AnalysisStatus.COMPLETED,
+        category=ContactCategory.PROJECT,
+        urgency=Urgency.HIGH,
+        sentiment=Sentiment.NEUTRAL,
+        summary="Разработать <b>интернет-магазин</b> с онлайн-оплатой",
+        tags=("интернет-магазин", "онлайн-оплата", "<срочно>"),
+    )
+
+
 @pytest.mark.asyncio
 async def test_gateway_sends_separate_safe_owner_and_user_messages() -> None:
     payloads: list[dict[str, object]] = []
@@ -61,6 +75,44 @@ async def test_gateway_sends_separate_safe_owner_and_user_messages() -> None:
     assert "&lt;script&gt;" in str(payloads[0]["html"])
     assert "<script>" not in str(payloads[0]["html"])
     assert idempotency_keys == ["contact/contact-1/owner", "contact/contact-1/user"]
+
+
+@pytest.mark.asyncio
+async def test_owner_message_contains_full_localized_ai_analysis() -> None:
+    payloads: list[dict[str, object]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        payloads.append(json.loads(request.content))
+        return httpx.Response(200, json={"id": "owner-message"})
+
+    receipt = await gateway(httpx.MockTransport(handle)).send_owner(
+        contact(),
+        completed_analysis(),
+    )
+
+    assert receipt.status is DeliveryStatus.SENT
+    text = str(payloads[0]["text"])
+    html = str(payloads[0]["html"])
+    assert "Статус: Завершён" in text
+    assert "Категория: Проект" in text
+    assert "Срочность: Высокая" in text
+    assert "Тональность: Нейтральная" in text
+    assert "Что нужно сделать: Разработать <b>интернет-магазин</b>" in text
+    assert "Теги: интернет-магазин, онлайн-оплата, <срочно>" in text
+    assert "Разработать &lt;b&gt;интернет-магазин&lt;/b&gt;" in html
+    assert "&lt;срочно&gt;" in html
+    assert "<срочно>" not in html
+
+
+def test_owner_message_explains_unavailable_analysis() -> None:
+    rendered = EmailRenderer().owner(
+        contact(),
+        AIAnalysis(status=AnalysisStatus.UNAVAILABLE, reason_code="timeout"),
+    )
+
+    assert "Статус: Временно недоступен" in rendered.text
+    assert "Что нужно сделать: AI-анализ не выполнен" in rendered.text
+    assert "Категория: Не определена" in rendered.text
 
 
 @pytest.mark.asyncio
