@@ -117,8 +117,6 @@ AI вызывается после durable create. Его typed failure прев
 worker claim увеличивает attempts, выдаёт lease и новый fencing token. Записать результат может
 только текущий token; обе delivery-записи пересчитывают итоговый contact status под DB lock.
 
-Решение sandbox зафиксировано в [ADR](docs/adr/0001-network-free-demo.md).
-
 ## Защита данных в sandbox
 
 - UI запрещает реальные контактные данные и предоставляет synthetic example;
@@ -178,8 +176,32 @@ shutdown, worker реагирует на `SIGTERM/SIGINT`, прекращает 
 `CONTACT_OWNER_EMAIL`. При enable без ключа startup fail closed. Секреты не передаются через image,
 Compose file или Git.
 
-Пошаговые migration, health, reverse proxy, backup и rollback:
-[deployment guide](docs/deployment.md).
+Рекомендуемый rollout:
+
+1. создать зашифрованный backup PostgreSQL;
+2. собрать immutable image tag;
+3. один раз выполнить `alembic upgrade head` отдельным migration process;
+4. запустить worker и API с новым image;
+5. дождаться readiness и выполнить synthetic smoke-test;
+6. только затем направить traffic на новую версию.
+
+TLS должен завершаться на доверенном reverse proxy. Включайте
+`CONTACT_TRUST_PROXY_HEADERS=true` только вместе с точным `CONTACT_TRUSTED_PROXY_IPS`; proxy должен
+перезаписывать пользовательские forwarded headers, передавать разрешённый `Host` и применять body
+limit не выше application limit.
+
+PostgreSQL — единственный source of truth. Храните ежедневный зашифрованный backup отдельно от
+database host и регулярно проверяйте восстановление:
+
+```bash
+pg_dump --format=custom --no-owner --file=contact-YYYYMMDD.dump "$DATABASE_URL"
+pg_restore --list contact-YYYYMMDD.dump
+```
+
+При rollback сначала остановите traffic и worker, затем верните предыдущий immutable image,
+проверьте readiness и только после этого возобновите worker и traffic. Не выполняйте
+`alembic downgrade` без проверки на копии backup. Миграция v1.0.0 аддитивна: предыдущая версия
+приложения игнорирует колонку `expires_at`, поэтому предпочтителен rollback image без downgrade БД.
 
 ## Проверки качества
 
@@ -220,13 +242,7 @@ tests, проверяет OpenAPI diff, gitleaks, Docker build, demo Compose hea
 - Публичный sandbox требует отдельной operational политики на размер БД, cleanup cadence и abuse
   monitoring даже при отсутствии внешних provider calls.
 
-## Release
+## Публикация
 
-- [CHANGELOG](CHANGELOG.md);
-- [release checklist](docs/release-checklist.md);
-- [draft release notes v1.0.0](docs/release-notes-v1.0.0.md);
-- [video/GIF/portfolio materials](docs/showcase.md).
-
-Публичный deployment и GitHub Release не заявлены и не создавались. Репозиторий готовится как
-container-based release; выбор hosting, создание внешних ресурсов, DNS, push и publication требуют
-отдельного решения владельца.
+Публичный deployment и GitHub Release не заявлены и не создавались. Выбор hosting, создание внешних
+ресурсов, DNS, push, tag и публикация требуют отдельного решения владельца.
