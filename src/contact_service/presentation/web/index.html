@@ -36,9 +36,13 @@
           <div class="hero-copy">
             <p class="eyebrow"><span aria-hidden="true"></span> Умная форма обратной связи</p>
             <h1 id="hero-title">Расскажите о задаче.<br><em>Остальное — на нас.</em></h1>
-            <p class="hero-lead">
+            <p class="hero-lead live-only">
               Опишите проект, идею или вопрос. Обращение сохранится сразу, AI поможет определить
               контекст, а подтверждение придёт на вашу почту.
+            </p>
+            <p class="hero-lead demo-only">
+              Пройдите полный backend-сценарий на синтетических данных. AI и доставки будут
+              симулированы без внешних API, квот и настоящих писем.
             </p>
 
             <div class="benefits" id="process" aria-label="Этапы обработки">
@@ -59,15 +63,18 @@
               <article class="benefit-card">
                 <span class="benefit-number">03</span>
                 <div>
-                  <h2>Подтверждаем приём</h2>
-                  <p>Отправляем отдельное письмо и показываем честный статус обработки.</p>
+                  <h2 class="live-only">Подтверждаем приём</h2>
+                  <p class="live-only">Отправляем отдельное письмо и показываем честный статус обработки.</p>
+                  <h2 class="demo-only">Обрабатываем в worker</h2>
+                  <p class="demo-only">Симулируем две доставки и показываем фактический outbox status.</p>
                 </div>
               </article>
             </div>
 
             <div class="privacy-note">
               <span class="privacy-icon" aria-hidden="true">✓</span>
-              <p><strong>Без спама.</strong> Контакты используются только для ответа на обращение.</p>
+              <p class="live-only"><strong>Без спама.</strong> Контакты используются только для ответа на обращение.</p>
+              <p class="demo-only"><strong>Без PII.</strong> Raw-поля заменяются placeholders и удаляются по TTL.</p>
             </div>
           </div>
 
@@ -117,7 +124,8 @@
                   <span class="button-arrow" aria-hidden="true">→</span>
                   <span class="button-spinner" aria-hidden="true"></span>
                 </button>
-                <p class="form-consent">Нажимая кнопку, вы соглашаетесь на обработку данных для ответа на заявку.</p>
+                <p class="form-consent live-only">Нажимая кнопку, вы соглашаетесь на обработку данных для ответа на заявку.</p>
+                <p class="form-consent demo-only">Отправляйте только заполненный синтетический пример — настоящего ответа или письма не будет.</p>
               </form>
 
               <section class="result-panel" id="result-panel" aria-live="polite" tabindex="-1" hidden>
@@ -152,7 +160,8 @@
               </section>
             </section>
 
-            <p class="response-promise"><span aria-hidden="true">↳</span> Обычно отвечаем в течение рабочего дня</p>
+            <p class="response-promise live-only"><span aria-hidden="true">↳</span> Обычно отвечаем в течение рабочего дня</p>
+            <p class="response-promise demo-only"><span aria-hidden="true">↳</span> Demo worker обычно завершает flow за несколько секунд</p>
           </div>
         </section>
       </main>

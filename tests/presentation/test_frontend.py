@@ -71,4 +71,6 @@ async def test_demo_landing_has_explicit_sandbox_warning_and_synthetic_values(
     assert 'data-demo-mode="true"' in landing.text
     assert "настоящие письма не отправляются" in landing.text
     assert "Не вводите реальные" in landing.text
+    assert "Симулируем две доставки" in landing.text
+    assert "настоящего ответа или письма не будет" in landing.text
     assert 'form.elements.email.value = "demo@example.com"' in script.text

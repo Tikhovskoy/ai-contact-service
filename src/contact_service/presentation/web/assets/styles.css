@@ -74,6 +74,18 @@ body[data-demo-mode="true"] .demo-banner {
   display: block;
 }
 
+.demo-only {
+  display: none !important;
+}
+
+body[data-demo-mode="true"] .live-only {
+  display: none !important;
+}
+
+body[data-demo-mode="true"] .demo-only {
+  display: block !important;
+}
+
 .site-header {
   display: flex;
   align-items: center;
