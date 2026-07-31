@@ -33,8 +33,8 @@ async def test_landing_page_and_assets_are_served(app_settings: Settings) -> Non
     assert "default-src 'self'" in landing.headers["content-security-policy"]
     assert landing.headers["x-frame-options"] == "DENY"
     assert 'id="contact-form"' in landing.text
-    assert '/assets/styles.css?v=1.0.0' in landing.text
-    assert '/assets/app.js?v=1.0.0' in landing.text
+    assert "/assets/styles.css?v=1.0.0" in landing.text
+    assert "/assets/app.js?v=1.0.0" in landing.text
     assert stylesheet.status_code == 200
     assert stylesheet.headers["content-type"].startswith("text/css")
     assert script.status_code == 200
