@@ -14,7 +14,16 @@ class AppEnvironment(StrEnum):
 
     LOCAL = "local"
     TEST = "test"
+    DEMO = "demo"
     PRODUCTION = "production"
+
+
+class DemoFailureMode(StrEnum):
+    """Управляемые сценарии отказа безопасных demo-адаптеров."""
+
+    NONE = "none"
+    TEMPORARY = "temporary"
+    PERMANENT = "permanent"
 
 
 class Settings(BaseSettings):
@@ -67,6 +76,10 @@ class Settings(BaseSettings):
     worker_poll_seconds: float = 1.0
     worker_batch_size: int = 20
     hmac_secret: SecretStr | None = None
+    demo_ai_failure: DemoFailureMode = DemoFailureMode.NONE
+    demo_email_failure: DemoFailureMode = DemoFailureMode.NONE
+    demo_retention_hours: int = 24
+    demo_cleanup_interval_seconds: int = 60
 
     @model_validator(mode="after")
     def validate_production_safety(self) -> "Settings":
@@ -86,6 +99,22 @@ class Settings(BaseSettings):
                 raise ValueError("redis_url обязателен в production")
             if self.trust_proxy_headers and not self.trusted_proxy_ips:
                 raise ValueError("trusted_proxy_ips обязателен при доверии proxy-заголовкам")
+            if (
+                self.demo_ai_failure is not DemoFailureMode.NONE
+                or self.demo_email_failure is not DemoFailureMode.NONE
+            ):
+                raise ValueError("demo failure-сценарии запрещены в production")
+        if self.app_environment is AppEnvironment.DEMO:
+            if self.ai_enabled or self.email_enabled:
+                raise ValueError("реальные провайдеры должны быть отключены в demo")
+            if self.ai_api_key is not None or self.email_api_key is not None:
+                raise ValueError("ключи внешних провайдеров запрещены в demo")
+            if self.hmac_secret is None or len(self.hmac_secret.get_secret_value()) < 32:
+                raise ValueError("hmac_secret должен содержать не менее 32 символов в demo")
+            if not self.database_url.startswith("postgresql+asyncpg://"):
+                raise ValueError("database_url в demo должен использовать postgresql+asyncpg")
+            if self.redis_url is None:
+                raise ValueError("redis_url обязателен в demo")
         if self.max_request_body_bytes < 1024:
             raise ValueError("max_request_body_bytes должен быть не меньше 1024")
         if not 1 <= self.ai_max_attempts <= 2:
@@ -110,6 +139,10 @@ class Settings(BaseSettings):
             raise ValueError("worker_poll_seconds должен быть от 0.1 до 60")
         if not 1 <= self.worker_batch_size <= 100:
             raise ValueError("worker_batch_size должен быть от 1 до 100")
+        if not 1 <= self.demo_retention_hours <= 168:
+            raise ValueError("demo_retention_hours должен быть от 1 до 168")
+        if not 10 <= self.demo_cleanup_interval_seconds <= 3600:
+            raise ValueError("demo_cleanup_interval_seconds должен быть от 10 до 3600")
         if any(character in self.email_from + self.owner_email for character in ("\r", "\n")):
             raise ValueError("email-конфигурация содержит управляющие символы")
         try:

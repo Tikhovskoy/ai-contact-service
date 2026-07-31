@@ -9,9 +9,9 @@ from typing import Protocol
 import httpx
 
 from contact_service.application.process_deliveries import ProcessDeliveryJobs
+from contact_service.composition import build_email_gateway
 from contact_service.config import Settings
 from contact_service.infrastructure.database import create_engine, create_session_factory
-from contact_service.infrastructure.email import EmailRenderer, ResendEmailGateway
 from contact_service.infrastructure.logging import configure_logging
 from contact_service.infrastructure.repositories import (
     SQLAlchemyContactRepository,
@@ -62,18 +62,7 @@ async def run(
             processor = ProcessDeliveryJobs(
                 SQLAlchemyContactRepository(session_factory),
                 SQLAlchemyDeliveryOutbox(session_factory),
-                ResendEmailGateway(
-                    client,
-                    EmailRenderer(),
-                    api_key=(
-                        settings.email_api_key.get_secret_value()
-                        if settings.email_api_key
-                        else None
-                    ),
-                    enabled=settings.email_enabled,
-                    from_address=settings.email_from,
-                    owner_email=settings.owner_email,
-                ),
+                build_email_gateway(settings, client),
                 SystemClock(),
                 max_attempts=settings.email_max_attempts,
                 base_backoff_seconds=settings.email_retry_base_seconds,
