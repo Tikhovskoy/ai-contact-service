@@ -1,12 +1,15 @@
 {
   "info": {
-    "name": "Сервис обратной связи",
+    "name": "AI Contact Service v1.0.0",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
-  "variable": [{"key": "baseUrl", "value": "http://localhost:8000"}],
+  "variable": [
+    {"key": "baseUrl", "value": "http://localhost:8000"},
+    {"key": "contactId", "value": ""}
+  ],
   "item": [
     {
-      "name": "Отправить обращение",
+      "name": "Отправить synthetic demo-обращение",
       "request": {
         "method": "POST",
         "header": [
@@ -16,8 +19,24 @@
         "url": "{{baseUrl}}/api/contact",
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"name\": \"Анна Иванова\",\n  \"phone\": \"+79991234567\",\n  \"email\": \"anna@example.com\",\n  \"comment\": \"Нужна оценка разработки API.\"\n}"
+          "raw": "{\n  \"name\": \"Demo User\",\n  \"phone\": \"+12025550123\",\n  \"email\": \"demo@example.com\",\n  \"comment\": \"Synthetic urgent API project request for the public sandbox.\"\n}"
         }
+      }
+    },
+    {
+      "name": "Получить итоговый статус",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/contact/{{contactId}}/status"
+      }
+    },
+    {
+      "name": "Readiness",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/health/ready"
       }
     }
   ]

@@ -45,6 +45,7 @@ class SubmitContactResult:
     analysis_status: AnalysisStatus | None
     owner_delivery_status: DeliveryStatus | None
     user_delivery_status: DeliveryStatus | None
+    analysis: AIAnalysis | None
     duplicate: bool = False
 
 
@@ -168,5 +169,6 @@ class SubmitContact:
             analysis_status=contact.analysis.status if contact.analysis else None,
             owner_delivery_status=owner.status if owner else None,
             user_delivery_status=user.status if user else None,
+            analysis=contact.analysis,
             duplicate=duplicate,
         )

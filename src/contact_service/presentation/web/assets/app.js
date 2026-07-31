@@ -7,6 +7,7 @@ const commentInput = document.querySelector("#comment");
 const commentCounter = document.querySelector("#comment-counter");
 const copyReferenceButton = document.querySelector("#copy-reference");
 const serviceState = document.querySelector("#service-state");
+const demoMode = document.body.dataset.demoMode === "true";
 const fieldNames = ["name", "phone", "email", "comment"];
 
 let idempotencyKey = null;
@@ -23,6 +24,8 @@ const statusLabels = {
   unavailable: "Временно недоступен",
   pending: "Ожидает",
   sent: "Письмо отправлено",
+  simulated: "Симулировано — письмо не отправлялось",
+  queued: "В очереди demo worker",
   retry_scheduled: "Повтор запланирован",
   failed: "Не отправлено",
 };
@@ -118,7 +121,7 @@ function applyServerErrors(problem) {
   }
 }
 
-function presentResult(data) {
+function presentResult(data, requestId) {
   const status = data.status;
   resultPanel.className = `result-panel is-${status}`;
   document.querySelector("#result-id").textContent = data.id;
@@ -126,9 +129,20 @@ function presentResult(data) {
   document.querySelector("#result-delivery").textContent =
     statusLabels[data.delivery.status] || data.delivery.status;
   document.querySelector("#result-message").textContent = data.message;
+  document.querySelector("#result-request-id").textContent = requestId;
+  const demoAnalysis = document.querySelector("#demo-analysis");
+  demoAnalysis.hidden = !data.ai.simulated;
+  document.querySelector("#result-summary").textContent = data.ai.summary || "";
+  document.querySelector("#result-tags").textContent = data.ai.tags?.length
+    ? `Теги: ${data.ai.tags.join(", ")}`
+    : "";
 
   const copy = {
-    accepted: ["Заявка принята", "Спасибо! Всё отправлено.", "✓"],
+    accepted: [
+      "Заявка принята",
+      data.mode === "demo" ? "Готово — всё симулировано." : "Спасибо! Всё отправлено.",
+      "✓",
+    ],
     processing: ["Заявка в обработке", "Спасибо! Доставка будет повторена.", "↻"],
     partial: ["Заявка сохранена", "Спасибо! Сообщение уже у нас.", "✓"],
   }[status] || ["Заявка сохранена", "Спасибо! Сообщение принято.", "✓"];
@@ -139,6 +153,20 @@ function presentResult(data) {
   form.hidden = true;
   resultPanel.hidden = false;
   resultPanel.focus();
+}
+
+async function waitForFinalStatus(contactId, submissionRequestId) {
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    await new Promise((resolve) => window.setTimeout(resolve, 500));
+    const response = await fetch(`/api/contact/${encodeURIComponent(contactId)}/status`, {
+      headers: { Accept: "application/json" },
+    });
+    if (!response.ok) throw new Error("Не удалось получить итоговый demo-статус.");
+    const body = await response.json();
+    presentResult(body.data, submissionRequestId);
+    if (body.data.status !== "processing") return;
+  }
+  throw new Error("Demo worker не завершил обработку за 30 секунд.");
 }
 
 async function submitContact(event) {
@@ -169,7 +197,10 @@ async function submitContact(event) {
       applyServerErrors(body);
       throw new Error(problemMessage(body, response));
     }
-    presentResult(body.data);
+    presentResult(body.data, body.request_id);
+    if (body.data.mode === "demo" && body.data.status === "processing") {
+      await waitForFinalStatus(body.data.id, body.request_id);
+    }
   } catch (error) {
     const message =
       error.name === "AbortError"
@@ -213,3 +244,12 @@ newRequestButton.addEventListener("click", resetForm);
 copyReferenceButton.addEventListener("click", copyReference);
 updateCommentCounter();
 checkService();
+
+if (demoMode) {
+  form.elements.name.value = "Demo User";
+  form.elements.phone.value = "+1 202-555-0123";
+  form.elements.email.value = "demo@example.com";
+  form.elements.comment.value =
+    "Синтетический запрос: нужна срочная разработка API для демонстрационного сервиса.";
+  updateCommentCounter();
+}

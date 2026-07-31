@@ -8,10 +8,11 @@ from typing import Protocol
 
 import httpx
 
+from contact_service.application.cleanup_demo import CleanupExpiredDemoContacts
 from contact_service.application.process_deliveries import ProcessDeliveryJobs
-from contact_service.config import Settings
+from contact_service.composition import build_email_gateway
+from contact_service.config import AppEnvironment, Settings
 from contact_service.infrastructure.database import create_engine, create_session_factory
-from contact_service.infrastructure.email import EmailRenderer, ResendEmailGateway
 from contact_service.infrastructure.logging import configure_logging
 from contact_service.infrastructure.repositories import (
     SQLAlchemyContactRepository,
@@ -26,14 +27,27 @@ class DeliveryProcessor(Protocol):
     async def process_due(self, *, limit: int, contact_id: str | None = None) -> int: ...
 
 
+class RetentionCleaner(Protocol):
+    async def execute(self, *, limit: int) -> int: ...
+
+
 async def run_loop(
     processor: DeliveryProcessor,
     stop_event: asyncio.Event,
     *,
     batch_size: int,
     poll_seconds: float,
+    retention_cleaner: RetentionCleaner | None = None,
+    cleanup_interval_seconds: int = 60,
 ) -> None:
+    next_cleanup_at = 0.0
     while not stop_event.is_set():
+        loop_time = asyncio.get_running_loop().time()
+        if retention_cleaner is not None and loop_time >= next_cleanup_at:
+            deleted = await retention_cleaner.execute(limit=batch_size)
+            if deleted:
+                LOGGER.info("expired_demo_contacts_deleted", extra={"attempt": deleted})
+            next_cleanup_at = loop_time + cleanup_interval_seconds
         processed = await processor.process_due(limit=batch_size)
         if processed == 0:
             try:
@@ -52,6 +66,12 @@ async def run(
     configure_logging(settings.log_file, settings.log_max_bytes, settings.log_backup_count)
     engine = create_engine(settings.database_url)
     session_factory = create_session_factory(engine)
+    contacts = SQLAlchemyContactRepository(session_factory)
+    retention_cleaner = (
+        CleanupExpiredDemoContacts(contacts, SystemClock())
+        if settings.app_environment is AppEnvironment.DEMO
+        else None
+    )
     LOGGER.info("delivery_worker_started")
     try:
         async with httpx.AsyncClient(
@@ -60,20 +80,9 @@ async def run(
             limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
         ) as client:
             processor = ProcessDeliveryJobs(
-                SQLAlchemyContactRepository(session_factory),
+                contacts,
                 SQLAlchemyDeliveryOutbox(session_factory),
-                ResendEmailGateway(
-                    client,
-                    EmailRenderer(),
-                    api_key=(
-                        settings.email_api_key.get_secret_value()
-                        if settings.email_api_key
-                        else None
-                    ),
-                    enabled=settings.email_enabled,
-                    from_address=settings.email_from,
-                    owner_email=settings.owner_email,
-                ),
+                build_email_gateway(settings, client),
                 SystemClock(),
                 max_attempts=settings.email_max_attempts,
                 base_backoff_seconds=settings.email_retry_base_seconds,
@@ -85,6 +94,8 @@ async def run(
                 stop_event,
                 batch_size=settings.worker_batch_size,
                 poll_seconds=settings.worker_poll_seconds,
+                retention_cleaner=retention_cleaner,
+                cleanup_interval_seconds=settings.demo_cleanup_interval_seconds,
             )
     finally:
         await engine.dispose()

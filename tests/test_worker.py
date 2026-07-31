@@ -17,6 +17,17 @@ class IdleProcessor:
         return 0
 
 
+class RecordingCleaner:
+    def __init__(self, stop_event: asyncio.Event) -> None:
+        self.stop_event = stop_event
+        self.calls = 0
+
+    async def execute(self, *, limit: int) -> int:
+        self.calls += 1
+        self.stop_event.set()
+        return 1
+
+
 @pytest.mark.asyncio
 async def test_worker_loop_stops_without_waiting_for_poll_timeout() -> None:
     processor = IdleProcessor()
@@ -26,6 +37,24 @@ async def test_worker_loop_stops_without_waiting_for_poll_timeout() -> None:
 
     stop_event.set()
     await asyncio.wait_for(task, timeout=1)
+
+
+@pytest.mark.asyncio
+async def test_worker_periodically_runs_demo_retention_cleanup() -> None:
+    processor = IdleProcessor()
+    stop_event = asyncio.Event()
+    cleaner = RecordingCleaner(stop_event)
+
+    await run_loop(
+        processor,
+        stop_event,
+        batch_size=20,
+        poll_seconds=60,
+        retention_cleaner=cleaner,
+        cleanup_interval_seconds=60,
+    )
+
+    assert cleaner.calls == 1
 
 
 @pytest.mark.asyncio

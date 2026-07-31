@@ -99,15 +99,32 @@ class PublicProcessingStatus(StrEnum):
 
 class PublicDependencyStatus(BaseModel):
     status: str
+    simulated: bool = False
+
+
+class PublicAIStatus(PublicDependencyStatus):
+    category: str | None = None
+    urgency: str | None = None
+    sentiment: str | None = None
+    summary: str | None = None
+    tags: tuple[str, ...] = ()
+
+
+class PublicDeliveryStatus(PublicDependencyStatus):
+    owner: str
+    user: str
+    pending_jobs: int
 
 
 class ContactResponseData(BaseModel):
     id: str
     status: PublicProcessingStatus
     message: str
-    ai: PublicDependencyStatus
-    delivery: PublicDependencyStatus
+    mode: str
+    ai: PublicAIStatus
+    delivery: PublicDeliveryStatus
     created_at: datetime
+    expires_at: datetime | None = None
 
 
 class ContactResponse(BaseModel):

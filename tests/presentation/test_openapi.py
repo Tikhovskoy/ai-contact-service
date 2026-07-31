@@ -25,3 +25,4 @@ def test_openapi_documents_required_paths_statuses_and_constraints() -> None:
     assert request_schema["properties"]["comment"]["maxLength"] == 4000
     assert "/api/health/live" in schema["paths"]
     assert "/api/health/ready" in schema["paths"]
+    assert "/api/contact/{contact_id}/status" in schema["paths"]

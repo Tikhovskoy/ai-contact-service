@@ -3,13 +3,14 @@ from typing import Any
 import pytest
 from pydantic import SecretStr, ValidationError
 
-from contact_service.config import AppEnvironment, Settings
+from contact_service.config import AppEnvironment, DemoFailureMode, Settings
 
 
 def test_settings_have_safe_local_defaults() -> None:
     settings = Settings(_env_file=None)
 
     assert settings.app_environment is AppEnvironment.LOCAL
+    assert settings.app_version == "1.0.0"
     assert settings.debug is False
 
 
@@ -124,3 +125,45 @@ def test_delivery_lease_must_exceed_provider_timeout() -> None:
 def test_enabled_provider_requires_api_key(overrides: dict[str, Any], message: str) -> None:
     with pytest.raises(ValidationError, match=message):
         Settings(**overrides, _env_file=None)
+
+
+def test_demo_requires_isolated_infrastructure_and_forbids_provider_credentials() -> None:
+    settings = Settings(
+        app_environment=AppEnvironment.DEMO,
+        database_url="postgresql+asyncpg://contact:contact@postgres/contact",
+        redis_url="redis://redis:6379/0",
+        hmac_secret=SecretStr("demo-only-secret-with-at-least-32-characters"),
+        _env_file=None,
+    )
+
+    assert settings.demo_ai_failure is DemoFailureMode.NONE
+    with pytest.raises(ValidationError, match="ключи внешних провайдеров запрещены"):
+        Settings(
+            app_environment=AppEnvironment.DEMO,
+            database_url="postgresql+asyncpg://contact:contact@postgres/contact",
+            redis_url="redis://redis:6379/0",
+            hmac_secret=SecretStr("demo-only-secret-with-at-least-32-characters"),
+            ai_api_key=SecretStr("must-not-be-present"),
+            _env_file=None,
+        )
+    with pytest.raises(ValidationError, match="реальные провайдеры должны быть отключены"):
+        Settings(
+            app_environment=AppEnvironment.DEMO,
+            database_url="postgresql+asyncpg://contact:contact@postgres/contact",
+            redis_url="redis://redis:6379/0",
+            hmac_secret=SecretStr("demo-only-secret-with-at-least-32-characters"),
+            email_enabled=True,
+            _env_file=None,
+        )
+
+
+def test_production_rejects_demo_failure_controls() -> None:
+    with pytest.raises(ValidationError, match="demo failure"):
+        Settings(
+            app_environment=AppEnvironment.PRODUCTION,
+            database_url="postgresql+asyncpg://contact:contact@postgres/contact",
+            redis_url="redis://redis:6379/0",
+            hmac_secret=SecretStr("production-secret-with-at-least-32-characters"),
+            demo_ai_failure=DemoFailureMode.TEMPORARY,
+            _env_file=None,
+        )

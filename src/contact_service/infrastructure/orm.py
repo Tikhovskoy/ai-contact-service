@@ -22,6 +22,7 @@ class ContactRecord(Base):
     request_fingerprint: Mapped[str] = mapped_column(String(128))
     idempotency_key_hash: Mapped[str | None] = mapped_column(String(128), unique=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     analysis: Mapped["AnalysisRecord | None"] = relationship(
         back_populates="contact", cascade="all, delete-orphan", uselist=False, lazy="raise"
     )

@@ -124,6 +124,7 @@ class Contact:
     comment: str
     created_at: datetime
     request_fingerprint: str
+    expires_at: datetime | None = None
     status: ContactStatus = ContactStatus.RECEIVED
     analysis: AIAnalysis | None = None
     deliveries: dict[EmailKind, DeliveryReceipt] = field(default_factory=dict)

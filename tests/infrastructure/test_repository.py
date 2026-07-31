@@ -84,6 +84,24 @@ async def test_repository_enforces_unique_idempotency_key(engine: AsyncEngine) -
 
 
 @pytest.mark.asyncio
+async def test_repository_deletes_only_expired_contacts(engine: AsyncEngine) -> None:
+    repository = SQLAlchemyContactRepository(create_session_factory(engine))
+    now = datetime(2026, 7, 31, tzinfo=UTC)
+    expired = contact("expired")
+    expired.expires_at = now - timedelta(seconds=1)
+    retained = contact("retained")
+    retained.expires_at = now + timedelta(hours=1)
+    await repository.create(expired, None)
+    await repository.create(retained, None)
+
+    deleted = await repository.delete_expired(now, limit=10)
+
+    assert deleted == 1
+    assert await repository.find_by_id("expired") is None
+    assert await repository.find_by_id("retained") is not None
+
+
+@pytest.mark.asyncio
 async def test_outbox_schedules_claims_and_atomically_saves_delivery(
     engine: AsyncEngine,
 ) -> None:

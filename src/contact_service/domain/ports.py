@@ -26,6 +26,10 @@ class ContactRepository(Protocol):
     ) -> None: ...
 
 
+class ContactRetention(Protocol):
+    async def delete_expired(self, now: datetime, *, limit: int) -> int: ...
+
+
 class DeliveryOutbox(Protocol):
     async def claim_due(
         self,

@@ -49,6 +49,7 @@ jobs:
       - run: uv run alembic check
       - run: uv run python scripts/export_openapi.py
       - run: git diff --exit-code -- docs/openapi.json
+      - run: git diff --exit-code
       - run: uv run pip-audit --vulnerability-service osv
 
   container:
@@ -57,6 +58,17 @@ jobs:
       - uses: actions/checkout@v4
       - run: docker compose config
       - run: docker compose build
+      - name: Start network-free demo stack
+        run: docker compose -f compose.yaml -f compose.demo.yaml up --build --wait --detach
+      - name: Run complete demo smoke
+        shell: pwsh
+        run: ./scripts/smoke_demo.ps1 -BaseUrl http://localhost:8000
+      - name: Show demo logs on failure
+        if: failure()
+        run: docker compose -f compose.yaml -f compose.demo.yaml logs --no-color
+      - name: Stop demo stack
+        if: always()
+        run: docker compose -f compose.yaml -f compose.demo.yaml down --volumes --remove-orphans
 
   secrets:
     runs-on: ubuntu-latest
@@ -65,3 +77,5 @@ jobs:
         with:
           fetch-depth: 0
       - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -8,12 +8,17 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 
+from contact_service.application.get_contact_status import GetContactStatus
 from contact_service.application.process_deliveries import ProcessDeliveryJobs
 from contact_service.application.submit_contact import SubmitContact
+from contact_service.composition import (
+    build_contact_analyzer,
+    build_contact_repository,
+    build_email_gateway,
+    build_request_delivery_processor,
+)
 from contact_service.config import AppEnvironment, Settings
-from contact_service.infrastructure.ai import OpenAICompatibleAnalyzer
 from contact_service.infrastructure.database import create_engine, create_session_factory
-from contact_service.infrastructure.email import EmailRenderer, ResendEmailGateway
 from contact_service.infrastructure.health import HealthChecker
 from contact_service.infrastructure.logging import configure_logging
 from contact_service.infrastructure.metrics import Metrics
@@ -75,19 +80,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.settings = resolved_settings
-    contact_repository = SQLAlchemyContactRepository(session_factory)
-    email_gateway = ResendEmailGateway(
-        email_client,
-        EmailRenderer(),
-        api_key=(
-            resolved_settings.email_api_key.get_secret_value()
-            if resolved_settings.email_api_key
-            else None
-        ),
-        enabled=resolved_settings.email_enabled,
-        from_address=resolved_settings.email_from,
-        owner_email=resolved_settings.owner_email,
-    )
+    stored_contacts = SQLAlchemyContactRepository(session_factory)
+    contact_repository = build_contact_repository(resolved_settings, stored_contacts)
+    email_gateway = build_email_gateway(resolved_settings, email_client)
     delivery_processor = ProcessDeliveryJobs(
         contact_repository,
         SQLAlchemyDeliveryOutbox(session_factory),
@@ -99,20 +94,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lease_seconds=resolved_settings.email_delivery_lease_seconds,
     )
     app.state.delivery_processor = delivery_processor
+    app.state.contact_status = GetContactStatus(contact_repository)
     app.state.submit_contact = SubmitContact(
         contact_repository,
-        OpenAICompatibleAnalyzer(
-            ai_client,
-            api_key=(
-                resolved_settings.ai_api_key.get_secret_value()
-                if resolved_settings.ai_api_key
-                else None
-            ),
-            model=resolved_settings.ai_model,
-            enabled=resolved_settings.ai_enabled,
-            max_attempts=resolved_settings.ai_max_attempts,
-        ),
-        delivery_processor,
+        build_contact_analyzer(resolved_settings, ai_client),
+        build_request_delivery_processor(resolved_settings, delivery_processor),
         SystemClock(),
         UUIDGenerator(),
     )
@@ -131,7 +117,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.health_checker = HealthChecker(
         engine,
         redis_client,
-        redis_required=resolved_settings.app_environment is AppEnvironment.PRODUCTION,
+        redis_required=resolved_settings.app_environment
+        in {AppEnvironment.DEMO, AppEnvironment.PRODUCTION},
     )
     app.state.metrics = Metrics()
     install_exception_handlers(app)
