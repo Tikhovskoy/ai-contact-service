@@ -1,6 +1,6 @@
 [project]
 name = "contact-service"
-version = "0.1.0"
+version = "1.0.0"
 description = "Backend-сервис для обработки обращений с формы обратной связи"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"

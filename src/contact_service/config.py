@@ -41,7 +41,7 @@ class Settings(BaseSettings):
 
     app_environment: AppEnvironment = AppEnvironment.LOCAL
     app_name: str = "Сервис обратной связи"
-    app_version: str = "0.1.0"
+    app_version: str = "1.0.0"
     debug: bool = False
     cors_origins: tuple[str, ...] = ("http://localhost:3000",)
     trusted_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "testserver")
