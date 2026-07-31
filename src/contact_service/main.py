@@ -8,12 +8,14 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 
+from contact_service.application.get_contact_status import GetContactStatus
 from contact_service.application.process_deliveries import ProcessDeliveryJobs
 from contact_service.application.submit_contact import SubmitContact
 from contact_service.composition import (
     build_contact_analyzer,
     build_contact_repository,
     build_email_gateway,
+    build_request_delivery_processor,
 )
 from contact_service.config import AppEnvironment, Settings
 from contact_service.infrastructure.database import create_engine, create_session_factory
@@ -92,10 +94,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lease_seconds=resolved_settings.email_delivery_lease_seconds,
     )
     app.state.delivery_processor = delivery_processor
+    app.state.contact_status = GetContactStatus(contact_repository)
     app.state.submit_contact = SubmitContact(
         contact_repository,
         build_contact_analyzer(resolved_settings, ai_client),
-        delivery_processor,
+        build_request_delivery_processor(resolved_settings, delivery_processor),
         SystemClock(),
         UUIDGenerator(),
     )

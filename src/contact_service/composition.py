@@ -3,9 +3,15 @@
 import httpx
 
 from contact_service.config import AppEnvironment, Settings
-from contact_service.domain.ports import ContactAnalyzer, ContactRepository, EmailGateway
+from contact_service.domain.ports import (
+    ContactAnalyzer,
+    ContactRepository,
+    DeliveryProcessor,
+    EmailGateway,
+)
 from contact_service.infrastructure.ai import OpenAICompatibleAnalyzer
 from contact_service.infrastructure.demo import (
+    DeferredDemoDeliveryProcessor,
     DemoContactAnalyzer,
     DemoContactRepository,
     DemoEmailGateway,
@@ -44,3 +50,11 @@ def build_contact_repository(
     if settings.app_environment is AppEnvironment.DEMO:
         return DemoContactRepository(repository, retention_hours=settings.demo_retention_hours)
     return repository
+
+
+def build_request_delivery_processor(
+    settings: Settings, processor: DeliveryProcessor
+) -> DeliveryProcessor:
+    if settings.app_environment is AppEnvironment.DEMO:
+        return DeferredDemoDeliveryProcessor()
+    return processor

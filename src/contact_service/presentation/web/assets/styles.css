@@ -58,6 +58,22 @@ a {
   padding: 0 clamp(24px, 5vw, 76px);
 }
 
+.demo-banner {
+  display: none;
+  margin: 18px 0 0;
+  padding: 14px 18px;
+  color: #612b12;
+  background: #fff0d8;
+  border: 1px solid #e6b878;
+  border-radius: 12px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+body[data-demo-mode="true"] .demo-banner {
+  display: block;
+}
+
 .site-header {
   display: flex;
   align-items: center;
@@ -566,6 +582,23 @@ a:focus-visible {
   border: 1px dashed #c9cbc6;
   border-radius: 12px;
   text-align: left;
+}
+
+.demo-analysis {
+  margin: 0 0 20px;
+  padding: 14px;
+  color: var(--ink);
+  background: #fff7e9;
+  border: 1px solid #ead0a6;
+  border-radius: 12px;
+  text-align: left;
+}
+
+.demo-analysis p,
+.request-id {
+  margin: 6px 0 0;
+  color: var(--ink-soft);
+  font-size: 12px;
 }
 
 .request-reference > span {

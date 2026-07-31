@@ -5,8 +5,10 @@ from typing import Any, cast
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from contact_service.application.get_contact_status import GetContactStatus
 from contact_service.application.process_deliveries import ProcessDeliveryJobs
 from contact_service.application.submit_contact import SubmitContact
 from contact_service.config import AppEnvironment, Settings
@@ -22,6 +24,12 @@ from contact_service.domain.models import (
     PersistenceUnavailable,
 )
 from contact_service.infrastructure.database import create_engine, create_session_factory
+from contact_service.infrastructure.demo import (
+    DeferredDemoDeliveryProcessor,
+    DemoContactAnalyzer,
+    DemoContactRepository,
+    DemoEmailGateway,
+)
 from contact_service.infrastructure.orm import Base
 from contact_service.infrastructure.rate_limit import MemoryRateLimiter
 from contact_service.infrastructure.repositories import (
@@ -131,6 +139,7 @@ async def build_app(
         clock,
         SequentialId(),
     )
+    app.state.contact_status = GetContactStatus(repository)
     return app, engine
 
 
@@ -149,6 +158,87 @@ async def test_contact_endpoint_runs_full_flow_and_is_idempotent() -> None:
     assert first.json()["data"]["delivery"]["status"] == "sent"
     assert second.status_code == 201
     assert second.json()["data"]["id"] == first.json()["data"]["id"]
+
+
+@pytest.mark.asyncio
+async def test_public_status_returns_processing_details_without_pii() -> None:
+    app, engine = await build_app()
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        submitted = await client.post("/api/contact", json=payload())
+        status = await client.get(f"/api/contact/{submitted.json()['data']['id']}/status")
+        missing = await client.get("/api/contact/missing-contact/status")
+    await engine.dispose()
+
+    assert status.status_code == 200
+    assert status.json()["data"]["delivery"]["pending_jobs"] == 0
+    assert status.json()["data"]["ai"]["status"] == "unavailable"
+    assert "anna@example.com" not in status.text
+    assert missing.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_demo_status_reports_ai_and_two_simulated_worker_deliveries() -> None:
+    engine = create_engine("sqlite+aiosqlite://")
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    settings = Settings(
+        app_environment=AppEnvironment.DEMO,
+        database_url="postgresql+asyncpg://contact:contact@postgres/contact",
+        redis_url="redis://redis:6379/0",
+        hmac_secret=SecretStr("demo-only-secret-with-at-least-32-characters"),
+        _env_file=None,
+    )
+    app = create_app(Settings(app_environment=AppEnvironment.TEST, _env_file=None))
+    app.state.settings = settings
+    session_factory = create_session_factory(engine)
+    stored = SQLAlchemyContactRepository(session_factory)
+    contacts = DemoContactRepository(stored, retention_hours=24)
+    clock = FixedClock()
+    app.state.submit_contact = SubmitContact(
+        contacts,
+        DemoContactAnalyzer(),
+        DeferredDemoDeliveryProcessor(),
+        clock,
+        SequentialId(),
+    )
+    app.state.contact_status = GetContactStatus(contacts)
+    worker = ProcessDeliveryJobs(
+        stored,
+        SQLAlchemyDeliveryOutbox(session_factory),
+        DemoEmailGateway(),
+        clock,
+        max_attempts=3,
+        base_backoff_seconds=5,
+        max_backoff_seconds=30,
+        lease_seconds=30,
+    )
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        submitted = await client.post("/api/contact", json=payload())
+        await worker.process_due(limit=2)
+        status = await client.get(f"/api/contact/{submitted.json()['data']['id']}/status")
+    persisted = await stored.find_by_id("contact-1")
+    await engine.dispose()
+
+    assert submitted.status_code == 202
+    assert submitted.json()["data"]["mode"] == "demo"
+    assert submitted.json()["data"]["ai"]["simulated"] is True
+    assert submitted.json()["data"]["delivery"]["status"] == "queued"
+    assert status.json()["data"]["status"] == "accepted"
+    assert status.json()["data"]["delivery"] == {
+        "status": "simulated",
+        "simulated": True,
+        "owner": "simulated",
+        "user": "simulated",
+        "pending_jobs": 0,
+    }
+    assert status.json()["data"]["ai"]["category"] == "project"
+    assert persisted is not None
+    assert persisted.email == "demo@example.com"
+    assert persisted.comment == "Synthetic demo submission; raw input is not retained."
 
 
 @pytest.mark.asyncio

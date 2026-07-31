@@ -6,12 +6,18 @@ import json
 import re
 from typing import Annotated, cast
 
-from fastapi import APIRouter, Header, Request
+from fastapi import APIRouter, Header, Path, Request
 from fastapi.responses import JSONResponse
 
+from contact_service.application.get_contact_status import GetContactStatus
 from contact_service.application.submit_contact import SubmitContact, SubmitContactCommand
-from contact_service.config import Settings
-from contact_service.domain.models import ContactStatus, DeliveryStatus
+from contact_service.config import AppEnvironment, Settings
+from contact_service.domain.models import (
+    AIAnalysis,
+    Contact,
+    DeliveryStatus,
+    EmailKind,
+)
 from contact_service.domain.ports import RateLimiter
 from contact_service.infrastructure.metrics import Metrics
 from contact_service.presentation.problems import problem_response
@@ -20,11 +26,106 @@ from contact_service.presentation.schemas import (
     ContactResponse,
     ContactResponseData,
     Problem,
-    PublicDependencyStatus,
+    PublicAIStatus,
+    PublicDeliveryStatus,
     PublicProcessingStatus,
 )
 
 router = APIRouter(prefix="/api")
+
+
+def _public_ai(analysis: AIAnalysis | None, *, simulated: bool) -> PublicAIStatus:
+    if analysis is None:
+        return PublicAIStatus(status="pending", simulated=simulated)
+    return PublicAIStatus(
+        status=analysis.status.value,
+        simulated=simulated,
+        category=analysis.category.value if analysis.category else None,
+        urgency=analysis.urgency.value if analysis.urgency else None,
+        sentiment=analysis.sentiment.value if analysis.sentiment else None,
+        summary=analysis.summary,
+        tags=analysis.tags,
+    )
+
+
+def _delivery_state(
+    owner: DeliveryStatus | None,
+    user: DeliveryStatus | None,
+    *,
+    simulated: bool,
+) -> tuple[PublicProcessingStatus, PublicDeliveryStatus, str]:
+    statuses = (owner, user)
+    pending_jobs = sum(
+        status not in {DeliveryStatus.SENT, DeliveryStatus.FAILED} for status in statuses
+    )
+    if statuses == (DeliveryStatus.SENT, DeliveryStatus.SENT):
+        public_status = PublicProcessingStatus.ACCEPTED
+        delivery_status = "simulated" if simulated else "sent"
+        message = (
+            "Обращение принято. AI-анализ и обе доставки симулированы."
+            if simulated
+            else "Обращение принято. Подтверждение отправлено на email."
+        )
+    elif DeliveryStatus.RETRY_REQUIRED in statuses or None in statuses:
+        public_status = PublicProcessingStatus.PROCESSING
+        delivery_status = "queued" if statuses == (None, None) else "retry_scheduled"
+        message = (
+            "Обращение принято. Simulated delivery обрабатывается demo worker."
+            if simulated
+            else "Обращение принято. Повторная доставка запланирована."
+        )
+    else:
+        public_status = PublicProcessingStatus.PARTIAL
+        delivery_status = "failed"
+        message = (
+            "Обращение сохранено, но simulated delivery завершилась ошибкой."
+            if simulated
+            else "Обращение сохранено, но отправить подтверждение не удалось."
+        )
+    return (
+        public_status,
+        PublicDeliveryStatus(
+            status=delivery_status,
+            simulated=simulated,
+            owner=(
+                "simulated"
+                if simulated and owner is DeliveryStatus.SENT
+                else owner.value
+                if owner
+                else "pending"
+            ),
+            user=(
+                "simulated"
+                if simulated and user is DeliveryStatus.SENT
+                else user.value
+                if user
+                else "pending"
+            ),
+            pending_jobs=pending_jobs,
+        ),
+        message,
+    )
+
+
+def _contact_data(contact: Contact, settings: Settings) -> ContactResponseData:
+    simulated = settings.app_environment is AppEnvironment.DEMO
+    owner = contact.deliveries.get(EmailKind.OWNER)
+    user = contact.deliveries.get(EmailKind.USER)
+    status, delivery, message = _delivery_state(
+        owner.status if owner else None,
+        user.status if user else None,
+        simulated=simulated,
+    )
+    return ContactResponseData(
+        id=contact.id,
+        status=status,
+        message=message,
+        mode="demo" if simulated else "live",
+        ai=_public_ai(contact.analysis, simulated=simulated),
+        delivery=delivery,
+        created_at=contact.created_at,
+        expires_at=contact.expires_at if simulated else None,
+    )
 
 
 @router.get("/health/live", operation_id="get_liveness", tags=["health"])
@@ -40,6 +141,41 @@ async def get_readiness(request: Request) -> JSONResponse:
         {"status": "ok" if ready else "unavailable", "dependencies": dependencies},
         status_code=200 if ready else 503,
     )
+
+
+@router.get(
+    "/contact/{contact_id}/status",
+    operation_id="get_contact_status",
+    tags=["contacts"],
+    response_model=ContactResponse,
+    responses={
+        404: {"model": Problem, "description": "Обращение не найдено или удалено по TTL"},
+        503: {"model": Problem, "description": "Критическая зависимость недоступна"},
+    },
+)
+async def get_contact_status(
+    request: Request,
+    contact_id: Annotated[
+        str,
+        Path(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9-]+$"),
+    ],
+) -> JSONResponse:
+    query = cast(GetContactStatus, request.app.state.contact_status)
+    contact = await query.execute(contact_id)
+    if contact is None:
+        return problem_response(
+            status=404,
+            code="contact_not_found",
+            title="Обращение не найдено",
+            detail="Проверьте идентификатор или срок хранения demo-записи.",
+            request_id=request.state.request_id,
+        )
+    settings = cast(Settings, request.app.state.settings)
+    response = ContactResponse(
+        data=_contact_data(contact, settings),
+        request_id=request.state.request_id,
+    )
+    return JSONResponse(response.model_dump(mode="json"))
 
 
 @router.get("/metrics", operation_id="get_metrics", tags=["operations"])
@@ -147,39 +283,29 @@ async def submit_contact(
     if result.analysis_status and result.analysis_status.value == "unavailable":
         await metrics.increment("ai_fallback_total")
     delivery_statuses = (result.owner_delivery_status, result.user_delivery_status)
-    fully_processed = result.status is ContactStatus.ACCEPTED
-    retry_scheduled = (
-        DeliveryStatus.RETRY_REQUIRED in delivery_statuses or None in delivery_statuses
+    retry_scheduled = DeliveryStatus.RETRY_REQUIRED in delivery_statuses
+    permanently_failed = DeliveryStatus.FAILED in delivery_statuses and not (
+        retry_scheduled or None in delivery_statuses
     )
-    permanently_failed = DeliveryStatus.FAILED in delivery_statuses and not retry_scheduled
     if retry_scheduled:
         await metrics.increment("delivery_retry_total")
     if permanently_failed:
         await metrics.increment("delivery_failed_total")
-    if fully_processed:
-        public_status = PublicProcessingStatus.ACCEPTED
-        public_delivery = "sent"
-        message = "Обращение принято. Подтверждение отправлено на email."
-        response_status = 201
-    elif retry_scheduled:
-        public_status = PublicProcessingStatus.PROCESSING
-        public_delivery = "retry_scheduled"
-        message = "Обращение принято. Повторная доставка запланирована."
-        response_status = 202
-    else:
-        public_status = PublicProcessingStatus.PARTIAL
-        public_delivery = "failed"
-        message = "Обращение сохранено, но отправить подтверждение не удалось."
-        response_status = 201
+    simulated = settings.app_environment is AppEnvironment.DEMO
+    public_status, public_delivery, message = _delivery_state(
+        result.owner_delivery_status,
+        result.user_delivery_status,
+        simulated=simulated,
+    )
+    response_status = 202 if public_status is PublicProcessingStatus.PROCESSING else 201
     response = ContactResponse(
         data=ContactResponseData(
             id=result.contact_id,
             status=public_status,
             message=message,
-            ai=PublicDependencyStatus(
-                status=result.analysis_status.value if result.analysis_status else "pending"
-            ),
-            delivery=PublicDependencyStatus(status=public_delivery),
+            mode="demo" if simulated else "live",
+            ai=_public_ai(result.analysis, simulated=simulated),
+            delivery=public_delivery,
             created_at=result.created_at,
         ),
         request_id=request.state.request_id,

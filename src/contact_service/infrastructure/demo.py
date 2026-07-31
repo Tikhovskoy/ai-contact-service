@@ -66,7 +66,7 @@ class DemoContactAnalyzer:
     def _category(comment: str) -> ContactCategory:
         rules = (
             (ContactCategory.SPAM, ("казино", "крипто", "spam")),
-            (ContactCategory.JOB, ("работ", "ваканс", "job")),
+            (ContactCategory.JOB, ("ищу работу", "ваканс", "резюме", "job")),
             (ContactCategory.SUPPORT, ("ошиб", "не работает", "поддерж", "support")),
             (ContactCategory.PROJECT, ("проект", "разработ", "api", "сервис")),
         )
@@ -141,3 +141,10 @@ class DemoContactRepository:
         now: datetime,
     ) -> None:
         await self._repository.schedule_deliveries(contact, kinds, now)
+
+
+class DeferredDemoDeliveryProcessor:
+    """Оставить durable-задачи отдельному worker-процессу в demo."""
+
+    async def process_due(self, *, limit: int, contact_id: str | None = None) -> int:
+        return 0

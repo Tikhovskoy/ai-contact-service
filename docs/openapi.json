@@ -65,7 +65,7 @@
       "ContactResponseData": {
         "properties": {
           "ai": {
-            "$ref": "#/components/schemas/PublicDependencyStatus"
+            "$ref": "#/components/schemas/PublicAIStatus"
           },
           "created_at": {
             "format": "date-time",
@@ -73,7 +73,19 @@
             "type": "string"
           },
           "delivery": {
-            "$ref": "#/components/schemas/PublicDependencyStatus"
+            "$ref": "#/components/schemas/PublicDeliveryStatus"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
           },
           "id": {
             "title": "Id",
@@ -81,6 +93,10 @@
           },
           "message": {
             "title": "Message",
+            "type": "string"
+          },
+          "mode": {
+            "title": "Mode",
             "type": "string"
           },
           "status": {
@@ -91,6 +107,7 @@
           "id",
           "status",
           "message",
+          "mode",
           "ai",
           "delivery",
           "created_at"
@@ -164,17 +181,107 @@
         "title": "Problem",
         "type": "object"
       },
-      "PublicDependencyStatus": {
+      "PublicAIStatus": {
         "properties": {
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "sentiment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sentiment"
+          },
+          "simulated": {
+            "default": false,
+            "title": "Simulated",
+            "type": "boolean"
+          },
           "status": {
             "title": "Status",
             "type": "string"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "tags": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Tags",
+            "type": "array"
+          },
+          "urgency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Urgency"
           }
         },
         "required": [
           "status"
         ],
-        "title": "PublicDependencyStatus",
+        "title": "PublicAIStatus",
+        "type": "object"
+      },
+      "PublicDeliveryStatus": {
+        "properties": {
+          "owner": {
+            "title": "Owner",
+            "type": "string"
+          },
+          "pending_jobs": {
+            "title": "Pending Jobs",
+            "type": "integer"
+          },
+          "simulated": {
+            "default": false,
+            "title": "Simulated",
+            "type": "boolean"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "user": {
+            "title": "User",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "owner",
+          "user",
+          "pending_jobs"
+        ],
+        "title": "PublicDeliveryStatus",
         "type": "object"
       },
       "PublicProcessingStatus": {
@@ -370,6 +477,71 @@
           }
         },
         "summary": "Submit Contact",
+        "tags": [
+          "contacts"
+        ]
+      }
+    },
+    "/api/contact/{contact_id}/status": {
+      "get": {
+        "operationId": "get_contact_status",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contact_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9-]+$",
+              "title": "Contact Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Обращение не найдено или удалено по TTL"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Критическая зависимость недоступна"
+          }
+        },
+        "summary": "Get Contact Status",
         "tags": [
           "contacts"
         ]

@@ -9,8 +9,13 @@
     <link rel="stylesheet" href="/assets/styles.css">
     <script src="/assets/app.js" defer></script>
   </head>
-  <body>
+  <body data-demo-mode="false">
     <div class="page-shell">
+      <aside class="demo-banner" aria-label="Предупреждение о демонстрационном режиме">
+        <strong>Публичный sandbox.</strong>
+        AI-результат и обе доставки симулируются, настоящие письма не отправляются.
+        Не вводите реальные контактные или персональные данные — используйте заполненный пример.
+      </aside>
       <header class="site-header" aria-label="Основная навигация">
         <a class="brand" href="/" aria-label="Контакт — главная">
           <span class="brand-mark" aria-hidden="true">К</span>
@@ -130,13 +135,19 @@
                     <dd id="result-delivery"></dd>
                   </div>
                 </dl>
+                <div class="demo-analysis" id="demo-analysis" hidden>
+                  <strong>Симулированный AI-анализ</strong>
+                  <p id="result-summary"></p>
+                  <p id="result-tags"></p>
+                </div>
                 <div class="request-reference">
-                  <span>Номер обращения</span>
+                  <span>Contact ID</span>
                   <button id="copy-reference" type="button" title="Скопировать номер">
                     <code id="result-id"></code>
                     <span aria-hidden="true">Копировать</span>
                   </button>
                 </div>
+                <p class="request-id">Request ID: <code id="result-request-id"></code></p>
                 <button class="secondary-button" id="new-request" type="button">Отправить ещё одно</button>
               </section>
             </section>
