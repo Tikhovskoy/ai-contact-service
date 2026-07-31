@@ -3,9 +3,13 @@
 import httpx
 
 from contact_service.config import AppEnvironment, Settings
-from contact_service.domain.ports import ContactAnalyzer, EmailGateway
+from contact_service.domain.ports import ContactAnalyzer, ContactRepository, EmailGateway
 from contact_service.infrastructure.ai import OpenAICompatibleAnalyzer
-from contact_service.infrastructure.demo import DemoContactAnalyzer, DemoEmailGateway
+from contact_service.infrastructure.demo import (
+    DemoContactAnalyzer,
+    DemoContactRepository,
+    DemoEmailGateway,
+)
 from contact_service.infrastructure.email import EmailRenderer, ResendEmailGateway
 
 
@@ -32,3 +36,11 @@ def build_email_gateway(settings: Settings, client: httpx.AsyncClient) -> EmailG
         from_address=settings.email_from,
         owner_email=settings.owner_email,
     )
+
+
+def build_contact_repository(
+    settings: Settings, repository: ContactRepository
+) -> ContactRepository:
+    if settings.app_environment is AppEnvironment.DEMO:
+        return DemoContactRepository(repository, retention_hours=settings.demo_retention_hours)
+    return repository

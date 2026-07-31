@@ -1,6 +1,8 @@
 """Безопасные детерминированные адаптеры публичного demo-профиля."""
 
 import hashlib
+from dataclasses import replace
+from datetime import datetime, timedelta
 
 from contact_service.config import DemoFailureMode
 from contact_service.domain.models import (
@@ -16,6 +18,7 @@ from contact_service.domain.models import (
     Sentiment,
     Urgency,
 )
+from contact_service.domain.ports import ContactRepository
 
 
 class DemoContactAnalyzer:
@@ -102,3 +105,39 @@ class DemoEmailGateway:
             DeliveryStatus.SENT,
             provider_message_id=f"demo-simulated/{contact.id}/{kind.value}",
         )
+
+
+class DemoContactRepository:
+    """Минимизировать PII перед передачей aggregate durable-хранилищу."""
+
+    def __init__(self, repository: ContactRepository, *, retention_hours: int) -> None:
+        self._repository = repository
+        self._retention = timedelta(hours=retention_hours)
+
+    async def find_by_id(self, contact_id: str) -> Contact | None:
+        return await self._repository.find_by_id(contact_id)
+
+    async def find_by_idempotency(self, key_hash: str) -> Contact | None:
+        return await self._repository.find_by_idempotency(key_hash)
+
+    async def create(self, contact: Contact, key_hash: str | None) -> None:
+        minimized = replace(
+            contact,
+            name="Demo User",
+            phone="+12025550123",
+            email="demo@example.com",
+            comment="Synthetic demo submission; raw input is not retained.",
+            expires_at=contact.created_at + self._retention,
+        )
+        await self._repository.create(minimized, key_hash)
+
+    async def save(self, contact: Contact) -> None:
+        await self._repository.save(contact)
+
+    async def schedule_deliveries(
+        self,
+        contact: Contact,
+        kinds: tuple[EmailKind, ...],
+        now: datetime,
+    ) -> None:
+        await self._repository.schedule_deliveries(contact, kinds, now)

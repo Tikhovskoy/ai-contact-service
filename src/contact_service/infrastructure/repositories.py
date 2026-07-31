@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from typing import cast
 from uuid import uuid4
 
-from sqlalchemy import or_, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -67,6 +67,7 @@ class SQLAlchemyContactRepository:
             request_fingerprint=contact.request_fingerprint,
             idempotency_key_hash=key_hash,
             created_at=contact.created_at,
+            expires_at=contact.expires_at,
         )
         try:
             async with self._session_factory() as session, session.begin():
@@ -215,10 +216,42 @@ class SQLAlchemyContactRepository:
             comment=record.comment,
             created_at=record.created_at,
             request_fingerprint=record.request_fingerprint,
+            expires_at=record.expires_at,
             status=ContactStatus(record.status),
             analysis=analysis,
             deliveries=deliveries,
         )
+
+    async def delete_expired(self, now: datetime, *, limit: int) -> int:
+        """Ограниченно удалить истёкшие aggregates без загрузки PII в память."""
+        due_statement = (
+            select(ContactRecord.id)
+            .where(ContactRecord.expires_at.is_not(None), ContactRecord.expires_at <= now)
+            .order_by(ContactRecord.expires_at, ContactRecord.id)
+            .limit(limit)
+        )
+        try:
+            async with self._session_factory() as session, session.begin():
+                contact_ids = list((await session.scalars(due_statement)).all())
+                if not contact_ids:
+                    return 0
+                await session.execute(
+                    delete(DeliveryOutboxRecord).where(
+                        DeliveryOutboxRecord.contact_id.in_(contact_ids)
+                    )
+                )
+                await session.execute(
+                    delete(DeliveryRecord).where(DeliveryRecord.contact_id.in_(contact_ids))
+                )
+                await session.execute(
+                    delete(AnalysisRecord).where(AnalysisRecord.contact_id.in_(contact_ids))
+                )
+                await session.execute(
+                    delete(ContactRecord).where(ContactRecord.id.in_(contact_ids))
+                )
+                return len(contact_ids)
+        except SQLAlchemyError as exc:
+            raise PersistenceUnavailable from exc
 
 
 class SQLAlchemyDeliveryOutbox:

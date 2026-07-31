@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -11,7 +11,33 @@ from contact_service.domain.models import (
     EmailDeliveryError,
     EmailKind,
 )
-from contact_service.infrastructure.demo import DemoContactAnalyzer, DemoEmailGateway
+from contact_service.infrastructure.demo import (
+    DemoContactAnalyzer,
+    DemoContactRepository,
+    DemoEmailGateway,
+)
+
+
+class CapturingRepository:
+    def __init__(self) -> None:
+        self.created: Contact | None = None
+
+    async def find_by_id(self, contact_id: str) -> Contact | None:
+        return self.created
+
+    async def find_by_idempotency(self, key_hash: str) -> Contact | None:
+        return self.created
+
+    async def create(self, value: Contact, key_hash: str | None) -> None:
+        self.created = value
+
+    async def save(self, value: Contact) -> None:
+        return None
+
+    async def schedule_deliveries(
+        self, value: Contact, kinds: tuple[EmailKind, ...], now: datetime
+    ) -> None:
+        return None
 
 
 def contact() -> Contact:
@@ -96,3 +122,19 @@ async def test_demo_email_supports_controlled_failures(
 
     assert caught.value.retryable is retryable
     assert user.status is DeliveryStatus.SENT
+
+
+@pytest.mark.asyncio
+async def test_demo_repository_does_not_persist_submitted_pii() -> None:
+    stored = CapturingRepository()
+    repository = DemoContactRepository(stored, retention_hours=24)
+    submitted = contact()
+
+    await repository.create(submitted, "hashed-key")
+
+    assert stored.created is not None
+    assert stored.created.name == "Demo User"
+    assert stored.created.phone == "+12025550123"
+    assert stored.created.email == "demo@example.com"
+    assert stored.created.comment == "Synthetic demo submission; raw input is not retained."
+    assert stored.created.expires_at == submitted.created_at + timedelta(hours=24)

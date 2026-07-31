@@ -10,7 +10,11 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 
 from contact_service.application.process_deliveries import ProcessDeliveryJobs
 from contact_service.application.submit_contact import SubmitContact
-from contact_service.composition import build_contact_analyzer, build_email_gateway
+from contact_service.composition import (
+    build_contact_analyzer,
+    build_contact_repository,
+    build_email_gateway,
+)
 from contact_service.config import AppEnvironment, Settings
 from contact_service.infrastructure.database import create_engine, create_session_factory
 from contact_service.infrastructure.health import HealthChecker
@@ -74,7 +78,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.settings = resolved_settings
-    contact_repository = SQLAlchemyContactRepository(session_factory)
+    stored_contacts = SQLAlchemyContactRepository(session_factory)
+    contact_repository = build_contact_repository(resolved_settings, stored_contacts)
     email_gateway = build_email_gateway(resolved_settings, email_client)
     delivery_processor = ProcessDeliveryJobs(
         contact_repository,
