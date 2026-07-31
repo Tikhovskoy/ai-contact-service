@@ -1,85 +1,95 @@
 param(
-    [string]$ComposeEnvFile = ".env.demo",
-    [Parameter(Mandatory = $true)]
-    [string]$Recipient,
+    [string]$BaseUrl = "http://localhost:8000",
     [ValidateRange(5, 600)]
-    [int]$TimeoutSeconds = 60,
-    [switch]$KeepRunning
+    [int]$TimeoutSeconds = 60
 )
 
 $ErrorActionPreference = "Stop"
+$base = $BaseUrl.TrimEnd("/")
+$payload = @{
+    name = "Demo User"
+    phone = "+12025550123"
+    email = "demo@example.com"
+    comment = "Synthetic urgent API project request for the public sandbox."
+}
+$differentPayload = $payload.Clone()
+$differentPayload.comment = "Different synthetic payload for idempotency conflict."
+$idempotencyKey = "sandbox-smoke-$([guid]::NewGuid().ToString('N'))"
+$headers = @{"Idempotency-Key" = $idempotencyKey}
+
+function Assert-Equal {
+    param(
+        [object]$Actual,
+        [object]$Expected,
+        [string]$Label
+    )
+    if ($Actual -ne $Expected) {
+        throw "$Label expected '$Expected', received '$Actual'."
+    }
+}
+
+function Invoke-Contact {
+    param([hashtable]$Body)
+    return Invoke-RestMethod `
+        -Method Post `
+        -Uri "$base/api/contact" `
+        -Headers $headers `
+        -ContentType "application/json" `
+        -Body ($Body | ConvertTo-Json -Compress)
+}
+
+$live = Invoke-RestMethod -Uri "$base/api/health/live"
+Assert-Equal $live.status "ok" "Liveness"
+
+$ready = Invoke-RestMethod -Uri "$base/api/health/ready"
+Assert-Equal $ready.status "ok" "Readiness"
+Assert-Equal $ready.dependencies.database "ok" "Database readiness"
+Assert-Equal $ready.dependencies.redis "ok" "Redis readiness"
+
+$submitted = Invoke-Contact $payload
+Assert-Equal $submitted.data.mode "demo" "Runtime mode"
+Assert-Equal $submitted.data.ai.status "completed" "Demo AI status"
+Assert-Equal $submitted.data.ai.simulated $true "Demo AI marker"
+if (-not $submitted.data.ai.category -or -not $submitted.data.ai.summary) {
+    throw "Demo AI classification is incomplete."
+}
+$contactId = [string]$submitted.data.id
+$requestId = [string]$submitted.request_id
+
+$status = $null
+$deadline = [DateTimeOffset]::UtcNow.AddSeconds($TimeoutSeconds)
+do {
+    $status = Invoke-RestMethod -Uri "$base/api/contact/$contactId/status"
+    if ($status.data.status -eq "accepted") { break }
+    Start-Sleep -Milliseconds 500
+} while ([DateTimeOffset]::UtcNow -lt $deadline)
+
+Assert-Equal $status.data.status "accepted" "Final contact status"
+Assert-Equal $status.data.delivery.status "simulated" "Delivery mode"
+Assert-Equal $status.data.delivery.simulated $true "Delivery marker"
+Assert-Equal $status.data.delivery.owner "simulated" "Owner delivery"
+Assert-Equal $status.data.delivery.user "simulated" "User delivery"
+Assert-Equal $status.data.delivery.pending_jobs 0 "Pending outbox jobs"
+
+$duplicate = Invoke-Contact $payload
+Assert-Equal $duplicate.data.id $contactId "Idempotent contact ID"
+
+$conflictStatus = 0
 try {
-    $parsedRecipient = [System.Net.Mail.MailAddress]::new($Recipient)
+    Invoke-Contact $differentPayload | Out-Null
 }
 catch {
-    throw "Recipient must be a valid email address."
+    $conflictStatus = [int]$_.Exception.Response.StatusCode
 }
-$recipientDomain = $parsedRecipient.Host.ToLowerInvariant()
-if (
-    $recipientDomain -in @("example.com", "example.org", "example.net", "localhost") -or
-    $recipientDomain -match "\.(example|invalid|test|localhost)$"
-) {
-    throw "Full-cycle smoke requires a real, non-reserved recipient domain."
-}
-$composeArgs = @(
-    "compose", "--env-file", $ComposeEnvFile,
-    "-f", "compose.yaml", "-f", "compose.demo.yaml"
-)
+Assert-Equal $conflictStatus 409 "Idempotency conflict"
 
-try {
-    docker @composeArgs up --build --wait --detach
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-    $payload = @{
-        name = "Anna Ivanova"
-        phone = "+79991234567"
-        email = $parsedRecipient.Address
-        comment = "Please verify the full contact delivery cycle."
-    } | ConvertTo-Json -Compress
-
-    $idempotencyKey = "full-cycle-demo-$([guid]::NewGuid().ToString('N'))"
-    $response = Invoke-RestMethod `
-        -Method Post `
-        -Uri "http://localhost:8000/api/contact" `
-        -Headers @{"Idempotency-Key" = $idempotencyKey} `
-        -ContentType "application/json" `
-        -Body $payload
-    $contactId = ([guid]$response.data.id).ToString()
-
-    $deliveryState = $null
-    for ($elapsed = 0; $elapsed -lt $TimeoutSeconds; $elapsed++) {
-        $query = @"
-SELECT c.status || '|' || COALESCE(a.status, 'missing') || '|' ||
-       COUNT(*) FILTER (WHERE d.status = 'sent')
-FROM contacts AS c
-LEFT JOIN ai_analyses AS a ON a.contact_id = c.id
-LEFT JOIN email_deliveries AS d ON d.contact_id = c.id
-WHERE c.id = '$contactId'
-GROUP BY c.status, a.status;
-"@
-        $queryResult = docker @composeArgs exec -T postgres `
-            psql -U contact -d contact -v ON_ERROR_STOP=1 -tA -c $query
-        if ($LASTEXITCODE -ne 0) {
-            throw "Could not read demo state from PostgreSQL."
-        }
-        $deliveryState = ($queryResult | Select-Object -Last 1).Trim()
-        if ($deliveryState -eq "accepted|completed|2") { break }
-        Start-Sleep -Seconds 1
-    }
-
-    if ($deliveryState -ne "accepted|completed|2") {
-        throw "The full delivery cycle did not complete in $TimeoutSeconds seconds: $deliveryState"
-    }
-
-    [pscustomobject]@{
-        id = $contactId
-        status = "accepted"
-        ai = "completed"
-        delivery = "sent"
-    }
-}
-finally {
-    if (-not $KeepRunning) {
-        docker @composeArgs down --volumes --remove-orphans
-    }
+[pscustomobject]@{
+    result = "PASS"
+    contact_id = $contactId
+    request_id = $requestId
+    ai = "simulated"
+    owner_delivery = "simulated"
+    user_delivery = "simulated"
+    pending_jobs = 0
+    idempotency = "verified"
 }
