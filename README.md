@@ -210,6 +210,16 @@ tests, проверяет OpenAPI diff, gitleaks, Docker build, demo Compose hea
   `-ExecutionPolicy Bypass`; скрипт не меняет системную policy.
 - После изменения schemas выполните exporter и закоммитьте актуальный `docs/openapi.json`.
 
+## Известные ограничения
+
+- Demo доказывает application/outbox/worker semantics, но не доступность конкретных live providers.
+- Opaque contact ID для status endpoint является capability token: не публикуйте его. Endpoint не
+  возвращает PII, а demo-запись автоматически удаляется по TTL.
+- Агрегированные metrics хранятся в памяти процесса и не объединяются между API replicas; для
+  multi-replica observability нужен Prometheus/OpenTelemetry collector.
+- Публичный sandbox требует отдельной operational политики на размер БД, cleanup cadence и abuse
+  monitoring даже при отсутствии внешних provider calls.
+
 ## Release
 
 - [CHANGELOG](CHANGELOG.md);
